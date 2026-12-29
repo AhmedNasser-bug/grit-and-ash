@@ -62,11 +62,17 @@ var _demo_mode: bool = false
 var _demo_frame: int = 0
 var _demo_dir: String = ""
 var _bot_mode: bool = false
+var _bot_act: int = 1
 var _bot_frame: int = 0
-var _bot_post_win_frames: int = 0
+var _bot_crucible_frames: int = 0
 var _bot_attack_cd: int = 0
+var _bot_retreat_frames: int = 0
+var _bot_burst_left: int = 2
+var _bot_mistakes_left: int = 2
+var _bot_last_telegraph_key: int = -1
 var _bot_swap_done_p2: bool = false
 var _bot_swings: int = 0
+var _bot_act1_hits: int = 0
 
 func _ready() -> void:
 	# Minimal subtle distant dust (zero foreground clutter!)
@@ -110,11 +116,10 @@ func _ready() -> void:
 			_demo_dir = arg.trim_prefix("--capture-sf2-demo=")
 		elif arg == "--record-boss-kill":
 			_bot_mode = true
-			_setup_bot_build()
+			_bot_act = 1
+			_setup_bot_act1()
 
 	start_new_run()
-	if _bot_mode:
-		player.swap_weapon()
 
 func _get_vessel_world_pos() -> Vector2:
 	var half_w: float = 240.0 / maxf(0.5, cam.zoom.x)
@@ -774,119 +779,244 @@ func _step_demo_capture() -> void:
 		GameState.reset_save()
 		get_tree().quit()
 
-func _setup_bot_build() -> void:
-	# Represents a skilled Cycle I Run ~12 build against the 1,400 HP Varek!
+func _setup_bot_act1() -> void:
+	# Act 1: Early Attempt #2 player (32 Sand banked from Attempt #1, Iron Gauntlets only)
 	GameState.reset_save()
+	GameState.attempts = 1
+	GameState.sand = 32.0
+	GameState.total_sand_earned = 32.0
 	GameState.selected_cycle = 1
-	GameState.stat_levels["attack_power"] = 8
-	GameState.stat_levels["attack_speed"] = 5
-	GameState.stat_levels["poise_break"] = 5
-	GameState.stat_levels["max_hp"] = 8
-	GameState.stat_levels["stamina"] = 5
+	_bot_act1_hits = 0
+	_bot_retreat_frames = 0
+	_bot_burst_left = 2
+	_bot_mistakes_left = 0
+	_bot_attack_cd = 0
+	_bot_crucible_frames = 0
+	_bot_last_telegraph_key = -1
+
+func _setup_bot_act2() -> void:
+	# Act 2: Legal Boss-1-capped climber build (Run ~9, NO Tier-2 locked moves!)
+	GameState.reset_save()
+	GameState.attempts = 9
+	GameState.selected_cycle = 1
+	GameState.highest_cycle_unlocked = 1
+	GameState.stat_levels["attack_power"] = 4
+	GameState.stat_levels["attack_speed"] = 2
+	GameState.stat_levels["poise_break"] = 3
+	GameState.stat_levels["max_hp"] = 5
+	GameState.stat_levels["stamina"] = 3
 	GameState.stat_levels["sand_yield"] = 4
-	for mid: String in GameState.unlocked_moves.keys():
-		GameState.unlocked_moves[mid] = true
+	GameState.unlocked_moves["cancel_chains"] = true
+	GameState.unlocked_moves["dash_strike"] = true
+	GameState.unlocked_moves["parry_mastery"] = true
 	GameState.unlocked_weapons["gauntlets"] = true
 	GameState.unlocked_weapons["greatsword"] = true
 	GameState.equipped_weapons = ["gauntlets", "greatsword"]
-	GameState.unlocked_enchants["cryo"] = true
 	GameState.unlocked_enchants["pyre"] = true
-	GameState.weapon_enchants["gauntlets"] = "cryo"
+	GameState.weapon_enchants["gauntlets"] = "none"
 	GameState.weapon_enchants["greatsword"] = "pyre"
+	_bot_crucible_frames = 0
+	_bot_retreat_frames = 0
+	_bot_burst_left = 2
+	_bot_mistakes_left = 2
+	_bot_attack_cd = 0
+	_bot_swap_done_p2 = false
+	_bot_last_telegraph_key = -1
+	_bot_swings = 0
 
 func _step_boss_kill_bot() -> void:
 	_bot_frame += 1
-	if _bot_frame > 2100:
+	if _bot_frame > 3400:
+		print("BOT_TIMEOUT act=%d boss_hp=%.1f player_hp=%.1f parries=%d" % [_bot_act, varek.hp, player.hp, run_parries])
 		GameState.reset_save()
 		get_tree().quit()
 		return
 
+	# Handle Crucible phases between Act 1 -> Act 2 and after Act 2 Victory
 	if game_phase == Phase.CRUCIBLE:
-		_bot_post_win_frames += 1
+		_bot_crucible_frames += 1
 		touch.dir_vec = Vector2.ZERO
-		if _bot_post_win_frames == 35:
-			crucible.demo_select_node("poise_break")
-		elif _bot_post_win_frames == 75:
-			crucible.demo_buy_selected()
-		elif _bot_post_win_frames == 115:
-			crucible.show_tab("armory")
-		elif _bot_post_win_frames >= 165:
-			GameState.reset_save()
-			get_tree().quit()
-		return
+		if _bot_act == 1:
+			if _bot_crucible_frames == 20:
+				crucible.demo_select_node("attack_power")
+			elif _bot_crucible_frames == 52:
+				crucible.demo_buy_selected()
+			elif _bot_crucible_frames == 82:
+				crucible.demo_select_node("shatter_finisher")
+			elif _bot_crucible_frames >= 124:
+				print("BOT_ACT1_DONE harvested=%.0f sand_now=%.0f" % [run_sand_harvested, GameState.sand])
+				_bot_act = 2
+				_setup_bot_act2()
+				start_new_run()
+			return
+		else:
+			if not run_is_victory:
+				print("BOT_ACT2_FAILED boss_hp=%.1f player_hp=%.1f parries=%d" % [varek.hp, player.hp, run_parries])
+				GameState.reset_save()
+				get_tree().quit()
+				return
+			if _bot_crucible_frames == 35:
+				crucible.demo_select_node("shatter_finisher")
+			elif _bot_crucible_frames == 75:
+				if GameState.sand >= GameState.get_move_cost("shatter_finisher"):
+					crucible.demo_buy_selected()
+				else:
+					crucible.demo_select_node("attack_power")
+					crucible.demo_buy_selected()
+			elif _bot_crucible_frames == 135:
+				crucible.show_tab("armory")
+			elif _bot_crucible_frames >= 185:
+				print("BOT_ACT2_VICTORY harvested=%.0f parries=%d best_combo=%d frame=%d" % [run_sand_harvested, run_parries, run_best_combo, _bot_frame])
+				GameState.reset_save()
+				get_tree().quit()
+			return
 
-	if game_phase != Phase.FIGHT or _bot_frame < 45:
+	if game_phase != Phase.FIGHT:
 		touch.dir_vec = Vector2.ZERO
 		return
 
 	if _bot_attack_cd > 0:
 		_bot_attack_cd -= 1
+	if _bot_retreat_frames > 0:
+		_bot_retreat_frames -= 1
 
 	var dx: float = varek.position.x - player.position.x
 	var abs_dx: float = absf(dx)
 	var dir_to_boss: float = 1.0 if dx >= 0.0 else -1.0
-	var bot_dir: Vector2 = Vector2.ZERO
-	var low_hp: bool = player.hp < player.max_hp * 0.35
 
-	if varek.active_telegraph == "gold" and abs_dx < 118.0 and varek.state_frame >= (6 if low_hp else 8):
-		player.queue_buffered_action("parry")
-		touch.dir_vec = Vector2.ZERO
-		return
-	elif varek.active_telegraph == "crimson" and abs_dx < 134.0 and varek.state_frame >= (10 if low_hp else 12):
-		touch.dir_vec = Vector2(-dir_to_boss if low_hp else dir_to_boss, 1.0)
-		return
-	elif varek.active_telegraph == "cyan" and abs_dx < 130.0 and varek.state_frame >= (6 if low_hp else 8):
-		touch.dir_vec = Vector2(dir_to_boss, -1.0)
-		if not player.on_ground and not low_hp:
-			player.queue_buffered_action("weapon")
-		return
-
-	if abs_dx > 72.0:
-		bot_dir = Vector2(dir_to_boss, 0.0)
-		if abs_dx > 140.0 and _bot_frame % 35 == 0:
-			player.trigger_double_tap_dash(int(dir_to_boss))
-		touch.dir_vec = bot_dir
-		return
-
-	if varek.phase == 2 and not _bot_swap_done_p2:
-		_bot_swap_done_p2 = true
-		player.queue_buffered_action("swap")
-		touch.dir_vec = Vector2.ZERO
+	# --- ACT 1: Fresh beginner learning Attempt #2 (lands a few pokes, fails to parry, gets crushed!) ---
+	if _bot_act == 1:
+		if _bot_frame < 40:
+			touch.dir_vec = Vector2.ZERO
+			return
+		# Greedy beginner tries to hit Varek 4 times so banked+harvested Sand exceeds 40 for Iron Edge Lv.1
+		if abs_dx > 66.0:
+			touch.dir_vec = Vector2(dir_to_boss, 0.0)
+			return
+		if _bot_act1_hits < 4 and _bot_attack_cd <= 0 and varek.active_telegraph == "":
+			_bot_act1_hits += 1
+			touch.dir_vec = Vector2.ZERO
+			player.queue_buffered_action("weapon" if _bot_act1_hits % 2 == 1 else "kick")
+			_bot_attack_cd = 18
+			return
+		# Stands in melee hesitating — never parries Gold or rolls Crimson so Varek teaches the lesson!
+		if varek.active_telegraph != "" and abs_dx < 106.0:
+			touch.dir_vec = Vector2.ZERO
+			return
+		touch.dir_vec = Vector2(dir_to_boss, 0.0) if abs_dx > 50.0 else Vector2.ZERO
 		return
 
-	if player.ex_meter >= 100.0 and _bot_attack_cd <= 0:
-		player.queue_buffered_action("ex")
-		_bot_attack_cd = 18
+	# --- ACT 2: Human-paced learning duel (spacing, mistakes, real parries, Phase 2 swap, gritty win!) ---
+	if _bot_crucible_frames == 0 and hud.clash_timer > 1.4:
 		touch.dir_vec = Vector2.ZERO
 		return
 
-	if (varek.state == VarekBoss.State.STAGGERED or varek.state == VarekBoss.State.COLLAPSED) and _bot_attack_cd <= 0:
-		touch.dir_vec = Vector2(0.0, -1.0)
-		player.queue_buffered_action("weapon")
-		_bot_attack_cd = 11
+	# Respect Phase 2 roar: step back and pull out Pyre Greatsword!
+	if varek.state == VarekBoss.State.PHASE2_ROAR:
+		if not _bot_swap_done_p2:
+			_bot_swap_done_p2 = true
+			player.queue_buffered_action("swap")
+		touch.dir_vec = Vector2(-dir_to_boss, 0.0) if abs_dx < 145.0 else Vector2.ZERO
 		return
 
+	var low_hp: bool = player.hp < player.max_hp * 0.36
+	if low_hp:
+		_bot_mistakes_left = 0
+
+	# Track new enemy telegraphs so beginner makes at most 2 real mistakes early, then adapts!
+	var tkey: int = int(varek.state)
+	var skip_defense_for_mistake: bool = false
+	if varek.active_telegraph != "" and abs_dx < 134.0:
+		if tkey != _bot_last_telegraph_key and varek.state_frame <= 4:
+			_bot_last_telegraph_key = tkey
+			if _bot_mistakes_left > 0 and player.hp > player.max_hp * 0.52:
+				_bot_mistakes_left -= 1
+				skip_defense_for_mistake = true
+		if skip_defense_for_mistake:
+			touch.dir_vec = Vector2.ZERO
+			return
+		if varek.active_telegraph == "gold" and abs_dx < 120.0 and varek.state_frame >= 10:
+			player.queue_buffered_action("parry")
+			_bot_retreat_frames = 0
+			_bot_burst_left = 3
+			touch.dir_vec = Vector2.ZERO
+			return
+		elif varek.active_telegraph == "crimson" and abs_dx < 132.0 and varek.state_frame >= 13:
+			touch.dir_vec = Vector2(-dir_to_boss if low_hp else dir_to_boss, 1.0)
+			return
+		elif varek.active_telegraph == "cyan" and abs_dx < 130.0 and varek.state_frame >= 8:
+			touch.dir_vec = Vector2(dir_to_boss, -1.0)
+			if not player.on_ground and not low_hp:
+				player.queue_buffered_action("weapon")
+			return
+		touch.dir_vec = Vector2.ZERO
+		return
+	else:
+		_bot_last_telegraph_key = -1
+
+	# Punish STAGGERED or COLLAPSED decisively (varied 2-3 hit punish, not endless uppercut spam)
+	if varek.state == VarekBoss.State.STAGGERED or varek.state == VarekBoss.State.COLLAPSED:
+		if abs_dx > 82.0:
+			touch.dir_vec = Vector2(dir_to_boss, 0.0)
+			return
+		if _bot_attack_cd <= 0:
+			_bot_swings += 1
+			var m_idx: int = _bot_swings % 3
+			if m_idx == 0:
+				touch.dir_vec = Vector2.ZERO
+				player.queue_buffered_action("weapon")
+				_bot_attack_cd = 17
+			elif m_idx == 1:
+				touch.dir_vec = Vector2(dir_to_boss, 0.0)
+				player.queue_buffered_action("weapon")
+				_bot_attack_cd = 20
+			else:
+				touch.dir_vec = Vector2(0.0, 1.0)
+				player.queue_buffered_action("kick")
+				_bot_attack_cd = 20
+		return
+
+	# Breathing room between exchanges — lets Varek walk & swing back!
+	if _bot_retreat_frames > 0:
+		if abs_dx < 132.0:
+			touch.dir_vec = Vector2(-dir_to_boss, 0.0)
+		else:
+			touch.dir_vec = Vector2.ZERO
+		return
+
+	# Defensive posture when low HP until Varek commits & gets parried/recovers
+	if low_hp and varek.state != VarekBoss.State.RECOVER and abs_dx < 105.0 and _bot_burst_left <= 0:
+		touch.dir_vec = Vector2(-dir_to_boss, 0.0)
+		return
+
+	# Approach into poke range cleanly
+	if abs_dx > 76.0:
+		touch.dir_vec = Vector2(dir_to_boss, 0.0)
+		return
+
+	# Human-paced 2-hit burst with 18-22f gaps, then back off to neutral!
 	if _bot_attack_cd <= 0:
 		_bot_swings += 1
-		var cycle_i: int = _bot_swings % 6
-		if cycle_i == 0:
-			bot_dir = Vector2(0.0, 1.0)
+		var c_idx: int = _bot_swings % 4
+		if c_idx == 0:
+			touch.dir_vec = Vector2.ZERO
+			player.queue_buffered_action("weapon")
+			_bot_attack_cd = 18
+		elif c_idx == 1:
+			touch.dir_vec = Vector2.ZERO
 			player.queue_buffered_action("kick")
-			_bot_attack_cd = 14
-		elif cycle_i == 2:
-			if varek.is_chilled() and player.current_weapon == "gauntlets":
-				player.queue_buffered_action("swap")
-				_bot_attack_cd = 8
-			else:
-				bot_dir = Vector2(0.0, -1.0)
-				player.queue_buffered_action("weapon")
-				_bot_attack_cd = 14
-		elif cycle_i == 4:
-			bot_dir = Vector2(dir_to_boss, 0.0)
+			_bot_attack_cd = 19
+		elif c_idx == 2:
+			touch.dir_vec = Vector2(dir_to_boss, 0.0)
 			player.queue_buffered_action("weapon")
-			_bot_attack_cd = 16
+			_bot_attack_cd = 22
 		else:
-			bot_dir = Vector2.ZERO
-			player.queue_buffered_action("weapon")
-			_bot_attack_cd = 11
-	touch.dir_vec = bot_dir
+			touch.dir_vec = Vector2(0.0, 1.0)
+			player.queue_buffered_action("kick")
+			_bot_attack_cd = 20
+		_bot_burst_left -= 1
+		if _bot_burst_left <= 0:
+			_bot_retreat_frames = 44
+			_bot_burst_left = 2
+	else:
+		touch.dir_vec = Vector2.ZERO

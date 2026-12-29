@@ -40,6 +40,25 @@ func _run_tests() -> void:
 	_assert(bool(gs.call("buy_enchant", "pyre")), "buy_enchant pyre should succeed")
 	_assert(String(gs.call("get_weapon_enchant", "gauntlets")) == "pyre", "pyre auto-applies to gauntlets")
 
+	# 1b. Boss-tier Skill Tree caps & capstone move locks
+	gs.call("reset_save")
+	gs.call("add_sand", 100000.0)
+	for i: int in range(5):
+		_assert(bool(gs.call("buy_stat", "attack_power")), "buy_stat attack_power #%d within Boss 1 cap" % (i + 1))
+	_assert(int(gs.call("get_stat_level", "attack_power")) == 5 and bool(gs.call("is_stat_boss_capped", "attack_power")), "attack_power hits Boss 1 cap at Lv.5")
+	_assert(not bool(gs.call("buy_stat", "attack_power")) and int(gs.call("get_stat_level", "attack_power")) == 5, "6th attack_power blocked by Boss 1 cap")
+	_assert(bool(gs.call("is_move_boss_locked", "shatter_finisher")) and not bool(gs.call("buy_move", "shatter_finisher")), "shatter_finisher locked until Boss 1 defeated")
+	gs.call("record_victory")
+	_assert(int(gs.get("highest_cycle_unlocked")) == 2 and int(gs.call("get_stat_boss_cap", "attack_power")) == 10, "beating Boss 1 raises attack_power cap to 10")
+	_assert(bool(gs.call("buy_stat", "attack_power")) and int(gs.call("get_stat_level", "attack_power")) == 6, "6th attack_power succeeds after Boss 1 defeat")
+	_assert(bool(gs.call("buy_move", "shatter_finisher")), "shatter_finisher unlocks after Boss 1 defeat")
+	# Restore state for save/load round-trip test below
+	gs.call("reset_save")
+	gs.call("add_sand", 1200.0)
+	gs.call("buy_stat", "attack_power")
+	gs.call("buy_weapon", "greatsword")
+	gs.call("buy_enchant", "pyre")
+
 	# 2. Save/Load round-trip
 	gs.call("save_game")
 	var expected_sand: float = float(gs.get("sand"))

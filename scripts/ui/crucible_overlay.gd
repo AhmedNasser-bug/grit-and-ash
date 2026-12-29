@@ -385,6 +385,8 @@ func _refresh_node_inspector() -> void:
 	if _selected_node_kind == "stat":
 		var lvl: int = GameState.get_stat_level(_selected_node_id)
 		var max_l: int = GameState.get_stat_max_level(_selected_node_id)
+		var bcap: int = GameState.get_stat_boss_cap(_selected_node_id)
+		var boss_capped: bool = GameState.is_stat_boss_capped(_selected_node_id)
 		var cost: float = GameState.get_stat_cost(_selected_node_id)
 		var name_s: String = _selected_node_id.to_upper()
 		var desc_s: String = ""
@@ -393,15 +395,23 @@ func _refresh_node_inspector() -> void:
 				name_s = String(def["name"])
 				desc_s = String(def["desc"])
 				break
-		_node_title_lbl.text = "%s  Lv.%d" % [name_s, lvl]
-		_node_desc_lbl.text = desc_s
+		_node_title_lbl.text = "%s  Lv.%d / %d" % [name_s, lvl, bcap]
 		var maxed: bool = lvl >= max_l
-		var aff: bool = (not maxed) and GameState.sand >= cost
-		_node_buy_btn.text = "MAX" if maxed else "FORGE · %s" % GameState.format_num(cost)
-		_node_buy_btn.disabled = not aff
-		_node_buy_btn.add_theme_stylebox_override("normal", _make_style(Color(0.42, 0.24, 0.10) if aff else Color(0.15, 0.12, 0.18), Color(1.0, 0.80, 0.30) if aff else Color(0.32, 0.28, 0.32)))
+		var aff: bool = (not maxed) and (not boss_capped) and GameState.sand >= cost
+		if boss_capped:
+			_node_desc_lbl.text = "Boss cap reached! Defeat Boss %d to expand cap" % GameState.highest_cycle_unlocked
+			_node_buy_btn.text = "BEAT BOSS %d" % GameState.highest_cycle_unlocked
+			_node_buy_btn.disabled = true
+			_node_buy_btn.add_theme_stylebox_override("normal", _make_style(Color(0.24, 0.12, 0.10), Color(0.76, 0.36, 0.24)))
+		else:
+			_node_desc_lbl.text = desc_s
+			_node_buy_btn.text = "MAX" if maxed else "FORGE · %s" % GameState.format_num(cost)
+			_node_buy_btn.disabled = not aff
+			_node_buy_btn.add_theme_stylebox_override("normal", _make_style(Color(0.42, 0.24, 0.10) if aff else Color(0.15, 0.12, 0.18), Color(1.0, 0.80, 0.30) if aff else Color(0.32, 0.28, 0.32)))
 	else:
 		var owned: bool = GameState.has_move(_selected_node_id)
+		var locked: bool = GameState.is_move_boss_locked(_selected_node_id)
+		var req_t: int = GameState.get_move_req_tier(_selected_node_id)
 		var cost_m: float = GameState.get_move_cost(_selected_node_id)
 		var name_m: String = _selected_node_id.to_upper()
 		var desc_m: String = ""
@@ -410,12 +420,19 @@ func _refresh_node_inspector() -> void:
 				name_m = String(def["name"])
 				desc_m = String(def["desc"])
 				break
-		_node_title_lbl.text = name_m + ("  [UNLOCKED]" if owned else "")
-		_node_desc_lbl.text = desc_m
-		var aff_m: bool = (not owned) and GameState.sand >= cost_m
-		_node_buy_btn.text = "OWNED ✓" if owned else "UNLOCK · %s" % GameState.format_num(cost_m)
-		_node_buy_btn.disabled = not aff_m
-		_node_buy_btn.add_theme_stylebox_override("normal", _make_style(Color(0.14, 0.34, 0.42) if aff_m else Color(0.15, 0.12, 0.18), Color(0.38, 0.90, 1.0) if aff_m else Color(0.32, 0.28, 0.32)))
+		if locked:
+			_node_title_lbl.text = "%s  [BOSS %d LOCKED]" % [name_m, req_t]
+			_node_desc_lbl.text = "Defeat Boss %d to unlock this technique" % (req_t - 1)
+			_node_buy_btn.text = "BEAT BOSS %d" % (req_t - 1)
+			_node_buy_btn.disabled = true
+			_node_buy_btn.add_theme_stylebox_override("normal", _make_style(Color(0.24, 0.12, 0.10), Color(0.76, 0.36, 0.24)))
+		else:
+			_node_title_lbl.text = name_m + ("  [UNLOCKED]" if owned else "")
+			_node_desc_lbl.text = desc_m
+			var aff_m: bool = (not owned) and GameState.sand >= cost_m
+			_node_buy_btn.text = "OWNED ✓" if owned else "UNLOCK · %s" % GameState.format_num(cost_m)
+			_node_buy_btn.disabled = not aff_m
+			_node_buy_btn.add_theme_stylebox_override("normal", _make_style(Color(0.14, 0.34, 0.42) if aff_m else Color(0.15, 0.12, 0.18), Color(0.38, 0.90, 1.0) if aff_m else Color(0.32, 0.28, 0.32)))
 
 func _refresh_armory() -> void:
 	_card_gauntlets.queue_redraw()

@@ -437,7 +437,7 @@ func step_tick(dt: float, boss_x: float, boss_can_be_thrown: bool = false) -> vo
 					_try_cancel_attack(boss_x)
 
 				velocity.x = lerpf(velocity.x, 0.0, 0.22)
-				if state_frame >= active_attack.total_frames():
+				if active_attack != null and state_frame >= active_attack.total_frames():
 					active_attack = null
 					state = State.IDLE if on_ground else State.JUMP
 					state_frame = 0

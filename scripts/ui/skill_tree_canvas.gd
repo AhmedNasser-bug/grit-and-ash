@@ -85,8 +85,8 @@ func _is_node_owned(n: Dictionary) -> bool:
 func _is_node_affordable(n: Dictionary) -> bool:
 	var id: String = String(n["id"])
 	if String(n["kind"]) == "stat":
-		return GameState.get_stat_level(id) < GameState.get_stat_max_level(id) and GameState.sand >= GameState.get_stat_cost(id)
-	return (not GameState.has_move(id)) and GameState.sand >= GameState.get_move_cost(id)
+		return GameState.get_stat_level(id) < GameState.get_stat_boss_cap(id) and GameState.sand >= GameState.get_stat_cost(id)
+	return (not GameState.has_move(id)) and (not GameState.is_move_boss_locked(id)) and GameState.sand >= GameState.get_move_cost(id)
 
 func _process(delta: float) -> void:
 	_time += delta
@@ -195,24 +195,45 @@ func _draw() -> void:
 
 		var fill_c: Color = Color(col.r * 0.28, col.g * 0.28, col.b * 0.28) if owned else Color(0.11, 0.09, 0.14)
 		var border_c: Color = col if (owned or aff) else Color(0.38, 0.32, 0.40)
+		var stat_capped: bool = (kind == "stat") and GameState.is_stat_boss_capped(id)
+		var move_locked: bool = (kind == "move") and GameState.is_move_boss_locked(id)
+		if move_locked:
+			fill_c = Color(0.08, 0.065, 0.095)
+			border_c = Color(0.46, 0.26, 0.24)
+		elif stat_capped:
+			border_c = Color(1.0, 0.62, 0.24)
 
 		if cap:
 			_draw_diamond(p, r + 1.0, fill_c)
-			_draw_diamond_outline(p, r + 1.0, border_c, 2.0 if owned else 1.5)
+			_draw_diamond_outline(p, r + 1.0, border_c, 2.0 if (owned or stat_capped) else 1.5)
 		else:
 			draw_circle(p, r, fill_c)
-			draw_arc(p, r, 0.0, TAU, 22, border_c, 2.0 if owned else 1.3)
+			draw_arc(p, r, 0.0, TAU, 22, border_c, 2.0 if (owned or stat_capped) else 1.3)
 
-		_draw_node_icon(id, p, r * 0.56, col if (owned or aff) else Color(0.55, 0.50, 0.56))
+		var icon_col: Color = Color(0.28, 0.24, 0.30) if move_locked else (col if (owned or aff) else Color(0.55, 0.50, 0.56))
+		_draw_node_icon(id, p, r * 0.56, icon_col)
 
-		# Crisp level/owned pill beneath node
+		if stat_capped:
+			_draw_padlock(p + Vector2(r * 0.72, -r * 0.72), 4.0, Color(1.0, 0.62, 0.24))
+		elif move_locked:
+			_draw_padlock(p + Vector2(r * 0.72, -r * 0.72), 4.2, Color(0.98, 0.44, 0.34))
+
+		# Crisp level/cap or locked pill beneath node
 		var tag: String = ""
+		var tag_col: Color = col if owned else (Color(0.95, 0.88, 0.72) if aff else Color(0.58, 0.54, 0.58))
 		if kind == "stat":
 			var lv: int = GameState.get_stat_level(id)
-			tag = String(n["label"]) + (" %d" % lv if lv > 0 else "")
+			var bcap: int = GameState.get_stat_boss_cap(id)
+			tag = "%s %d/%d" % [String(n["label"]), lv, bcap]
+			if stat_capped:
+				tag_col = Color(1.0, 0.66, 0.30)
 		else:
-			tag = String(n["label"]) + (" ✓" if owned else "")
-		draw_string(font, Vector2(p.x - 28.0, p.y + r + 8.5), tag, HORIZONTAL_ALIGNMENT_CENTER, 56.0, 6, col if owned else (Color(0.95, 0.88, 0.72) if aff else Color(0.58, 0.54, 0.58)))
+			if move_locked:
+				tag = "BOSS %d" % GameState.get_move_req_tier(id)
+				tag_col = Color(0.92, 0.48, 0.40)
+			else:
+				tag = String(n["label"]) + (" ✓" if owned else "")
+		draw_string(font, Vector2(p.x - 32.0, p.y + r + 8.5), tag, HORIZONTAL_ALIGNMENT_CENTER, 64.0, 6, tag_col)
 
 	# 3. Forge upgrade burst sparks
 	for sp: Dictionary in _sparks:
@@ -238,6 +259,12 @@ func _draw_diamond_outline(c: Vector2, r: float, col: Color, w: float) -> void:
 		c + Vector2(0.0, -r),
 	])
 	draw_polyline(pts, col, w)
+
+func _draw_padlock(c: Vector2, s: float, col: Color) -> void:
+	draw_circle(c, s + 2.2, Color(0.06, 0.04, 0.08, 0.94))
+	draw_arc(c + Vector2(0.0, -s * 0.25), s * 0.46, PI, TAU, 10, col, 1.3)
+	draw_rect(Rect2(c.x - s * 0.65, c.y - s * 0.22, s * 1.3, s * 1.05), col)
+	draw_circle(c + Vector2(0.0, s * 0.26), 1.0, Color(0.08, 0.05, 0.08))
 
 func _draw_node_icon(id: String, p: Vector2, s: float, col: Color) -> void:
 	if NODE_ICONS.has(id):

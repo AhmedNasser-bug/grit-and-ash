@@ -72,6 +72,7 @@ const STAT_DEFS: Array[Dictionary] = [
 		"base_cost": 40.0,
 		"cost_mult": 1.48,
 		"max_level": 50,
+		"cap_per_boss": 5,
 	},
 	{
 		"id": "attack_speed",
@@ -80,6 +81,7 @@ const STAT_DEFS: Array[Dictionary] = [
 		"base_cost": 65.0,
 		"cost_mult": 1.58,
 		"max_level": 12,
+		"cap_per_boss": 3,
 	},
 	{
 		"id": "max_hp",
@@ -88,6 +90,7 @@ const STAT_DEFS: Array[Dictionary] = [
 		"base_cost": 35.0,
 		"cost_mult": 1.44,
 		"max_level": 50,
+		"cap_per_boss": 5,
 	},
 	{
 		"id": "stamina",
@@ -96,6 +99,7 @@ const STAT_DEFS: Array[Dictionary] = [
 		"base_cost": 45.0,
 		"cost_mult": 1.48,
 		"max_level": 25,
+		"cap_per_boss": 4,
 	},
 	{
 		"id": "poise_break",
@@ -104,6 +108,7 @@ const STAT_DEFS: Array[Dictionary] = [
 		"base_cost": 55.0,
 		"cost_mult": 1.52,
 		"max_level": 30,
+		"cap_per_boss": 4,
 	},
 	{
 		"id": "sand_yield",
@@ -112,6 +117,7 @@ const STAT_DEFS: Array[Dictionary] = [
 		"base_cost": 45.0,
 		"cost_mult": 1.50,
 		"max_level": 50,
+		"cap_per_boss": 5,
 	},
 ]
 
@@ -121,30 +127,35 @@ const MOVE_DEFS: Array[Dictionary] = [
 		"name": "CANCEL CHAINS",
 		"desc": "Cancel Light hits straight into Heavy & EX",
 		"cost": 160.0,
+		"req_tier": 1,
 	},
 	{
 		"id": "dash_strike",
 		"name": "DASH STRIKE",
 		"desc": "Attack during Roll for a lunging punish",
 		"cost": 240.0,
+		"req_tier": 1,
 	},
 	{
 		"id": "parry_mastery",
 		"name": "PARRY MASTERY",
 		"desc": "+4f Perfect Parry window & x4 sand burst",
 		"cost": 320.0,
+		"req_tier": 1,
 	},
 	{
 		"id": "air_dash",
 		"name": "AIR DASH",
 		"desc": "Press Roll mid-air for an i-frame burst dash",
 		"cost": 420.0,
+		"req_tier": 2,
 	},
 	{
 		"id": "shatter_finisher",
 		"name": "EX SHATTER",
 		"desc": "Unlocks invincible EX Finisher at 100 EX",
 		"cost": 650.0,
+		"req_tier": 2,
 	},
 ]
 
@@ -268,9 +279,30 @@ func get_stat_max_level(stat_id: String) -> int:
 			return int(def["max_level"])
 	return 1
 
+func get_stat_boss_cap(stat_id: String) -> int:
+	for def: Dictionary in STAT_DEFS:
+		if String(def["id"]) == stat_id:
+			var max_l: int = int(def["max_level"])
+			var per_boss: int = int(def.get("cap_per_boss", 5))
+			return mini(max_l, per_boss * maxi(1, highest_cycle_unlocked))
+	return 1
+
+func is_stat_boss_capped(stat_id: String) -> bool:
+	var lvl: int = get_stat_level(stat_id)
+	return lvl >= get_stat_boss_cap(stat_id) and lvl < get_stat_max_level(stat_id)
+
+func get_move_req_tier(move_id: String) -> int:
+	for def: Dictionary in MOVE_DEFS:
+		if String(def["id"]) == move_id:
+			return int(def.get("req_tier", 1))
+	return 1
+
+func is_move_boss_locked(move_id: String) -> bool:
+	return highest_cycle_unlocked < get_move_req_tier(move_id)
+
 func buy_stat(stat_id: String) -> bool:
 	var lvl: int = get_stat_level(stat_id)
-	if lvl >= get_stat_max_level(stat_id):
+	if lvl >= get_stat_boss_cap(stat_id):
 		return false
 	var cost: float = get_stat_cost(stat_id)
 	if not spend_sand(cost):
@@ -291,7 +323,7 @@ func get_move_cost(move_id: String) -> float:
 	return 999999.0
 
 func buy_move(move_id: String) -> bool:
-	if has_move(move_id):
+	if has_move(move_id) or is_move_boss_locked(move_id):
 		return false
 	var cost: float = get_move_cost(move_id)
 	if not spend_sand(cost):
@@ -421,12 +453,12 @@ func has_affordable_in_tab(tab_name: String) -> bool:
 		"stats":
 			for def: Dictionary in STAT_DEFS:
 				var id: String = String(def["id"])
-				if get_stat_level(id) < int(def["max_level"]) and sand >= get_stat_cost(id):
+				if get_stat_level(id) < get_stat_boss_cap(id) and sand >= get_stat_cost(id):
 					return true
 		"moves":
 			for def: Dictionary in MOVE_DEFS:
 				var id: String = String(def["id"])
-				if not has_move(id) and sand >= float(def["cost"]):
+				if not has_move(id) and not is_move_boss_locked(id) and sand >= float(def["cost"]):
 					return true
 		"forge":
 			for def: Dictionary in WEAPON_DEFS:
