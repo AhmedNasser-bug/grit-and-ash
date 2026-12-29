@@ -180,12 +180,7 @@ func _run_tests() -> void:
 		root.add_child(arena)
 		for i: int in range(30):
 			arena.call("_physics_process", 1.0 / 60.0)
-		var cruc: Control = arena.get("crucible") as Control
-		cruc.call("open_overlay", false, {"harvested": 120.0, "parries": 2, "best_combo": 5, "boss_hp_pct": 60.0})
-		cruc.call("show_tab", "tree")
-		cruc.call("show_tab", "armory")
-		cruc.call("show_tab", "mastery")
-		_assert(cruc.visible, "Crucible visual Skill Tree/Armory/Mastery tabs open cleanly")
+		crucible_check(arena)
 		arena.queue_free()
 
 	gs.call("reset_save")
@@ -199,3 +194,18 @@ func _run_tests() -> void:
 		for f: String in _failures:
 			print("  - " + f)
 		quit(1)
+
+func crucible_check(arena: Node2D) -> void:
+	var cruc: Control = arena.get("crucible") as Control
+	var tc: Control = arena.get("touch") as Control
+	var hud_n: Control = arena.get("hud") as Control
+	_assert(tc.visible and bool(tc.get("controls_enabled")), "Touch HUD visible on Fight 1")
+	cruc.call("open_overlay", false, {"harvested": 120.0, "parries": 2, "best_combo": 5, "boss_hp_pct": 60.0})
+	tc.call("set_controls_visible", false)
+	cruc.call("show_tab", "tree")
+	cruc.call("show_tab", "armory")
+	cruc.call("show_tab", "mastery")
+	_assert(cruc.visible and not tc.visible, "Crucible opens cleanly and hides touch HUD")
+	# Regression test: REMATCH must restore touch fighting HUD after first fight!
+	arena.call("start_new_run")
+	_assert(tc.visible and bool(tc.get("controls_enabled")) and hud_n.visible, "Touch HUD & ArenaHUD restored on REMATCH after first fight")

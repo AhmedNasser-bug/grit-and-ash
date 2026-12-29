@@ -43,6 +43,7 @@ var hits_since_siphon: int = 0
 var molten_waves: Array[Dictionary] = []
 var ash_motes: Array[Dictionary] = []
 var _bg_time: float = 0.0
+var touch_pad_pref: bool = true
 
 # Demo / screenshot capture mode (--capture-sf2-demo=<dir>) and full boss-kill bot (--record-boss-kill)
 var _demo_mode: bool = false
@@ -134,7 +135,9 @@ func start_new_run() -> void:
 	varek.reset_for_fight()
 
 	crucible.close_overlay()
-	touch.set_controls_visible(touch.controls_enabled)
+	touch.set_controls_visible(touch_pad_pref)
+	hud.visible = true
+	hud.set_touch_enabled_visual(touch_pad_pref)
 
 	cam.position = Vector2(ARENA_W * 0.5, ARENA_H * 0.5)
 	cam.zoom = Vector2.ONE
@@ -151,9 +154,9 @@ func _on_rematch_requested() -> void:
 	start_new_run()
 
 func _on_touch_toggle() -> void:
-	var nxt: bool = not touch.controls_enabled
-	touch.set_controls_visible(nxt)
-	hud.set_touch_enabled_visual(nxt)
+	touch_pad_pref = not touch_pad_pref
+	touch.set_controls_visible(touch_pad_pref and game_phase == Phase.FIGHT)
+	hud.set_touch_enabled_visual(touch_pad_pref)
 	AudioSynth.play_sfx("ui_click", -3.0, 1.0)
 
 func _on_touch_action(action_name: String) -> void:
