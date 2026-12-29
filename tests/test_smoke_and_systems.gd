@@ -90,32 +90,67 @@ func _run_tests() -> void:
 	_assert(int(sw.get("settled_grain_count")) == 0 and int(sw.get("active_grain_count")) == 0, "full siphon drains cleanly to 0")
 	sw.queue_free()
 
-	# 6. Titan-scale VarekBoss (> 100px tall, Kneel drops head, Shock, Phase 2, Defeat, Cycle II)
+	# 6. Titan-scale VarekBoss (>100px, EXACT 1:1 pixel carving from knee & head, Kneel, Shock, Phase 2, Defeat)
 	gs.set("selected_cycle", 1)
 	var vb_script: Script = load("res://scripts/bosses/varek_boss.gd") as Script
 	var vb: Node2D = vb_script.new() as Node2D
 	root.add_child(vb)
 	vb.call("reset_for_fight")
+	var pb: Object = vb.get("pixel_body") as Object
+	var init_px: int = int(pb.get("initial_total_pixels"))
+	_assert(init_px >= 600, "BossPixelBody has rich pixel count (got %d)" % init_px)
+	_assert(int(pb.get("remaining_pixels")) == init_px, "BossPixelBody starts at 100%% intact pixels")
+	var carved_holder: Array = []
+	vb.connect("boss_pixels_carved", func(pts: Array, _dir: Vector2) -> void:
+		carved_holder.clear()
+		for p: Variant in pts:
+			carved_holder.append(p)
+	)
+	var hp_c1: float = float(vb.get("max_hp"))
+	var vb_joints: Dictionary = vb.get("_joints") as Dictionary
+	var knee_world: Vector2 = vb.position + (vb_joints["r_knee"] as Vector2)
+	# EXACT 1% HP hit to KNEE -> removes EXACTLY 1% of body pixels from the knee area!
+	vb.call("apply_damage", hp_c1 * 0.01, 0.0, 0.0, "legs", knee_world)
+	var expected_after_1: int = int(roundf(float(init_px) * 0.99))
+	_assert(absi(int(pb.get("remaining_pixels")) - expected_after_1) <= 1, "1%% HP hit carves 1%% of pixels (got %d vs %d)" % [int(pb.get("remaining_pixels")), expected_after_1])
+	var avg_knee_y: float = 0.0
+	for cp_v: Variant in carved_holder:
+		avg_knee_y += ((cp_v as Dictionary)["pos"] as Vector2).y
+	if not carved_holder.is_empty():
+		avg_knee_y /= float(carved_holder.size())
+	_assert(avg_knee_y > vb.position.y - 62.0, "carved pixels come from knee/lower leg (avg_y=%.1f, floor=%.1f)" % [avg_knee_y, vb.position.y])
+	# EXACT 10% HP hit to HEAD -> remaining is 89% of initial pixels, carved from head!
+	var head_world: Vector2 = vb.position + (vb_joints["head"] as Vector2)
+	vb.call("apply_damage", hp_c1 * 0.10, 0.0, 0.0, "head", head_world)
+	var expected_after_11: int = int(roundf(float(init_px) * 0.89))
+	_assert(absi(int(pb.get("remaining_pixels")) - expected_after_11) <= 1, "10%% HP hit carves exact cumulative 11%% (got %d vs %d)" % [int(pb.get("remaining_pixels")), expected_after_11])
+	var avg_head_y: float = 0.0
+	for cp_v: Variant in carved_holder:
+		avg_head_y += ((cp_v as Dictionary)["pos"] as Vector2).y
+	if not carved_holder.is_empty():
+		avg_head_y /= float(carved_holder.size())
+	_assert(avg_head_y < vb.position.y - 78.0, "head hit carves pixels from head/upper helm (avg_y=%.1f)" % avg_head_y)
+
 	var v_hb_stand: Dictionary = vb.call("get_hurtboxes")
 	var v_head_y: float = (v_hb_stand["head"] as Rect2).position.y
 	var v_total_h: float = 236.0 - v_head_y
 	_assert(v_total_h >= 100.0, "Titan-scale Varek towers >=100px tall (got %.1f)" % v_total_h)
 	# Head hits trigger SHOCK + kneel
-	var s1: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
 	var s2: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
 	var s3: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
-	_assert(bool(s3["shocked"]) or bool(s2["shocked"]) or bool(s1["shocked"]), "repeated Head Hits trigger SHOCK")
+	_assert(bool(s3["shocked"]) or bool(s2["shocked"]), "repeated Head Hits trigger SHOCK")
 	for i: int in range(25):
 		vb.call("step_tick", 1.0 / 60.0, Vector2(132.0, 236.0))
 	var v_head_kneel_y: float = ((vb.call("get_hurtboxes") as Dictionary)["head"] as Rect2).position.y
 	_assert(v_head_kneel_y > v_head_y + 20.0, "Staggered Kneel drops Varek HEAD hurtbox down for execution")
-	var hp_c1: float = float(vb.get("max_hp"))
 	var res2: Dictionary = vb.call("apply_damage", hp_c1 * 0.55, 0.0, 0.0, "torso")
-	_assert(bool(res2["phase2_now"]) and int(vb.get("phase")) == 2, "crossing 50% HP triggers Phase 2")
+	_assert(bool(res2["phase2_now"]) and int(vb.get("phase")) == 2, "crossing 50%% HP triggers Phase 2")
 	for i: int in range(60):
 		vb.call("step_tick", 1.0 / 60.0, Vector2(132.0, 236.0))
 	var res3: Dictionary = vb.call("apply_damage", hp_c1, 0.0, 0.0, "torso")
-	_assert(bool(res3["defeated"]), "lethal dmg after roar defeats Varek")
+	_assert(bool(res3["defeated"]) and int(pb.get("remaining_pixels")) == 0, "lethal dmg defeats Varek and carves to 0 pixels")
+	vb.call("reset_for_fight")
+	_assert(int(pb.get("remaining_pixels")) == init_px, "Rematch restores 100%% of boss body pixels")
 	vb.queue_free()
 
 	# 7. MainArena + SkillTree + Armory instantiation & 30-frame loop

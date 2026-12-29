@@ -8,6 +8,7 @@ signal boss_footstep(world_x: float)
 signal boss_phase2_started()
 signal boss_poise_broken()
 signal boss_shocked()
+signal boss_pixels_carved(carved_points: Array, hit_dir: Vector2)
 signal boss_sand_shed(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float)
 signal boss_defeated()
 
@@ -71,6 +72,7 @@ var _swing_smear_type: String = ""
 var _poses: Dictionary[String, SkeletonRig.Pose] = {}
 var _current_pose: SkeletonRig.Pose
 var _joints: Dictionary = {}
+var pixel_body: BossPixelBody = BossPixelBody.new()
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 func _ready() -> void:
@@ -135,6 +137,7 @@ func reset_for_fight() -> void:
 	intro_frames = 40
 	_current_pose = _poses["idle"]
 	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, WEAPON_LEN, 0.0, "")
+	pixel_body.reset()
 	queue_redraw()
 
 func get_hurtboxes() -> Dictionary:
@@ -164,7 +167,7 @@ func apply_chill(duration: float) -> void:
 func apply_burn_visual(duration: float) -> void:
 	burn_visual_timer = maxf(burn_visual_timer, duration)
 
-func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: String = "torso") -> Dictionary:
+func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: String = "torso", impact_world_pos: Vector2 = Vector2.INF) -> Dictionary:
 	var result: Dictionary = {
 		"poise_broken": false,
 		"shocked": false,
@@ -177,6 +180,23 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: 
 	hit_flash_frames = 5
 	hit_recoil = 1.0 if hit_zone == "head" else 0.55
 	recoil_zone = hit_zone
+
+	# Resolve exact impact point on Varek's body (knee / chest / head!)
+	var carve_pt: Vector2 = impact_world_pos
+	if not carve_pt.is_finite():
+		if hit_zone == "head":
+			carve_pt = position + (_joints["head"] as Vector2)
+		elif hit_zone == "legs":
+			carve_pt = position + (_joints["r_knee"] as Vector2)
+		else:
+			carve_pt = position + (_joints["chest"] as Vector2)
+
+	# Physically carve exact % of Boss pixels proportional to % Max HP dealt!
+	var new_hp_ratio: float = clampf(hp / maxf(1.0, max_hp), 0.0, 1.0)
+	var carved: Array[Dictionary] = pixel_body.carve_for_hp(new_hp_ratio, carve_pt, position, _joints)
+	if not carved.is_empty():
+		var hit_dir: Vector2 = Vector2(signf(knock_x) if absf(knock_x) > 0.1 else float(-facing), -0.32)
+		boss_pixels_carved.emit(carved, hit_dir)
 
 	if hit_zone == "head" and state != State.STAGGERED:
 		shock_buildup += 38.0
@@ -522,14 +542,11 @@ func _draw() -> void:
 	if state == State.DEAD or _joints.is_empty():
 		return
 
-	var hp_ratio: float = clampf(hp / maxf(1.0, max_hp), 0.0, 1.0)
-	SkeletonRig.draw_fighter_rig(self, _joints, {
+	pixel_body.draw_body(self, _joints, {
 		"scale_h": SCALE_H,
 		"facing": facing,
 		"flash": hit_flash_frames > 0,
-		"is_boss": true,
 		"phase": phase,
-		"hp_ratio": hp_ratio,
 		"chilled": is_chilled(),
 		"anim_time": _anim_time,
 	})

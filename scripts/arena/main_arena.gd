@@ -73,6 +73,7 @@ func _ready() -> void:
 	varek.boss_phase2_started.connect(_on_boss_phase2)
 	varek.boss_poise_broken.connect(_on_boss_poise_broken)
 	varek.boss_shocked.connect(_on_boss_shocked)
+	varek.boss_pixels_carved.connect(_on_boss_pixels_carved)
 	varek.boss_sand_shed.connect(_on_boss_sand_shed)
 	varek.boss_defeated.connect(_on_boss_defeated)
 
@@ -178,6 +179,19 @@ func _on_boss_footstep(world_x: float) -> void:
 
 func _on_boss_sand_shed(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float) -> void:
 	sand_world.spawn_sand_burst(world_pos, count, dir, speed_min, speed_max, sand_world.get_default_sand_mat(), 1.35)
+
+func _on_boss_pixels_carved(carved_points: Array, hit_dir: Vector2) -> void:
+	var e_id: String = player.get_current_enchant()
+	var base_mat: int = sand_world.get_default_sand_mat()
+	if e_id == "pyre":
+		base_mat = SandWorld.Mat.PYRE_SAND
+	elif e_id == "cryo":
+		base_mat = SandWorld.Mat.CRYO_SAND
+	for cp_v: Variant in carved_points:
+		var cp: Dictionary = cp_v as Dictionary
+		var pt: Vector2 = cp["pos"] as Vector2
+		var mat: int = SandWorld.Mat.PYRE_SAND if (bool(cp.get("molten", false)) and e_id != "cryo") else base_mat
+		sand_world.spawn_sand_burst(pt, 1, hit_dir, 48.0, 165.0, mat, 0.72)
 
 func _on_boss_telegraph(telegraph_type: String, _world_pos: Vector2) -> void:
 	if telegraph_type == "gold":
@@ -320,9 +334,14 @@ func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: Fram
 		hud.add_popup(varek.position + Vector2(0.0, -112.0), "SHATTER!", Color(0.38, 0.95, 1.0), 1.35)
 		sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -64.0), 68, Vector2(float(player.facing), -0.6), 95.0, 250.0, SandWorld.Mat.CRYO_SAND, 1.2)
 
-	var dmg_res: Dictionary = varek.apply_damage(dmg, poise_dmg, float(player.facing) * spec.knockback.x, hit_zone)
-	var impact_pos: Vector2 = (a + b) * 0.5
-	impact_pos.x = clampf(impact_pos.x, varek.position.x - 28.0, varek.position.x + 28.0)
+	var v_hbs: Dictionary = varek.get_hurtboxes()
+	var zone_rect: Rect2 = v_hbs[hit_zone] as Rect2
+	var seg_mid: Vector2 = (a + b) * 0.5
+	var impact_pos: Vector2 = Vector2(
+		clampf(seg_mid.x, zone_rect.position.x, zone_rect.end.x),
+		clampf(seg_mid.y, zone_rect.position.y, zone_rect.end.y)
+	)
+	var dmg_res: Dictionary = varek.apply_damage(dmg, poise_dmg, float(player.facing) * spec.knockback.x, hit_zone, impact_pos)
 
 	run_combo += 1
 	run_combo_timer = 2.1
@@ -332,18 +351,18 @@ func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: Fram
 		GameState.best_combo = run_combo
 
 	# Falling-sand burst along hit vector (lean burst count keeps phones buttery!)
-	var burst_mat: int = sand_world.get_default_sand_mat()
 	if enchant_id == "pyre":
-		burst_mat = SandWorld.Mat.PYRE_SAND
 		sand_world.ignite_area(varek.position.x, 42.0)
 		varek.apply_burn_visual(1.8)
 		AudioSynth.play_sfx("pyre_ignite", -4.0, 1.0)
 	elif enchant_id == "cryo":
-		burst_mat = SandWorld.Mat.CRYO_SAND
 		sand_world.freeze_area(varek.position.x, 40.0)
 		varek.apply_chill(3.2)
 
-	sand_world.spawn_sand_burst(impact_pos, spec.sand_burst + (18 if is_head_hit else 0), Vector2(float(player.facing), -0.35), 75.0, 230.0, burst_mat, 0.78)
+	# Carved body pixels themselves spawn sand via _on_boss_pixels_carved; add a tiny extra mist burst only for EX/Head hits
+	if is_head_hit or spec.is_ex:
+		var mist_mat: int = SandWorld.Mat.PYRE_SAND if enchant_id == "pyre" else (SandWorld.Mat.CRYO_SAND if enchant_id == "cryo" else sand_world.get_default_sand_mat())
+		sand_world.spawn_sand_burst(impact_pos, 14 if is_head_hit else 24, Vector2(float(player.facing), -0.4), 75.0, 210.0, mist_mat, 0.85)
 
 	# Sand yield credited immediately + ROLLING AUTO-SIPHON every 2–3 hits so mobile never lags!
 	var base_sand: float = (5.0 + dmg * 0.44) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult()
@@ -676,12 +695,13 @@ func _step_demo_capture() -> void:
 		varek.position = Vector2(292.0, FLOOR_Y)
 		sand_world.spawn_sand_burst(Vector2(276.0, 178.0), 72, Vector2(-0.8, -0.45), 65.0, 180.0, SandWorld.Mat.PYRE_SAND, 0.95)
 	elif _demo_frame == 48:
-		player.queue_buffered_action("weapon")
-		varek.apply_damage(120.0, 110.0, 40.0, "head")
-		sand_world.spawn_sand_burst(Vector2(284.0, 150.0), 82, Vector2(0.8, -0.55), 80.0, 210.0, SandWorld.Mat.RUST_SAND, 1.0)
-		sand_world.trigger_rolling_siphon(hud.get_vessel_world_pos(), 0.72)
-		hud.add_popup(Vector2(286.0, 140.0), "HEAD HIT!", Color(1.0, 0.92, 0.28), 1.35)
-		hud.show_banner("SHOCK! ARMOR FRACTURED", Color(1.0, 0.94, 0.40), 1.6)
+		player.queue_buffered_action("kick")
+		var knee_pt: Vector2 = varek.position + (varek._joints["r_knee"] as Vector2)
+		var chest_pt: Vector2 = varek.position + (varek._joints["chest"] as Vector2)
+		varek.apply_damage(varek.max_hp * 0.14, 25.0, 35.0, "legs", knee_pt)
+		varek.apply_damage(varek.max_hp * 0.12, 20.0, 35.0, "torso", chest_pt)
+		hud.add_popup(knee_pt + Vector2(-6.0, -14.0), "CHUNK!", Color(1.0, 0.86, 0.28), 1.25)
+		hud.show_banner("1:1 PIXEL BODY CARVING", Color(1.0, 0.62, 0.24), 1.5)
 	elif _demo_frame == 62:
 		var img_c: Image = get_viewport().get_texture().get_image()
 		if img_c != null:
