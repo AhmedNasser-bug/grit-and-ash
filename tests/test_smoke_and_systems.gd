@@ -113,6 +113,22 @@ func _run_tests() -> void:
 	vb.call("apply_damage", hp_c1 * 0.01, 0.0, 0.0, "legs", knee_world)
 	var expected_after_1: int = int(roundf(float(init_px) * 0.99))
 	_assert(absi(int(pb.get("remaining_pixels")) - expected_after_1) <= 1, "1%% HP hit carves 1%% of pixels (got %d vs %d)" % [int(pb.get("remaining_pixels")), expected_after_1])
+	# Verify carved pixels leave translucent GHOST pixels (alpha > 0 and < 140) for visual cue!
+	var ghost_found: bool = false
+	var pb_parts: Array = pb.get("parts") as Array
+	for pt_v: Variant in pb_parts:
+		var alive_arr: PackedByteArray = (pt_v as Object).get("alive") as PackedByteArray
+		var rgba_arr: PackedByteArray = (pt_v as Object).get("rgba") as PackedByteArray
+		for pi: int in range(alive_arr.size()):
+			var ba: PackedByteArray = (pt_v as Object).get("base_alive") as PackedByteArray
+			if ba[pi] == 1 and alive_arr[pi] == 0:
+				var a_val: int = rgba_arr[pi * 4 + 3]
+				if a_val > 0 and a_val < 140:
+					ghost_found = true
+					break
+		if ghost_found:
+			break
+	_assert(ghost_found, "carved boss pixels remain as translucent ghost pixels")
 	var avg_knee_y: float = 0.0
 	for cp_v: Variant in carved_holder:
 		avg_knee_y += ((cp_v as Dictionary)["pos"] as Vector2).y
@@ -147,6 +163,9 @@ func _run_tests() -> void:
 	_assert(bool(res2["phase2_now"]) and int(vb.get("phase")) == 2, "crossing 50%% HP triggers Phase 2")
 	for i: int in range(60):
 		vb.call("step_tick", 1.0 / 60.0, Vector2(132.0, 236.0))
+	# Crossing 80% total damage (hp <= 20%) triggers structural COLLAPSE!
+	var res_col: Dictionary = vb.call("apply_damage", float(vb.get("hp")) - hp_c1 * 0.16, 0.0, 0.0, "torso")
+	_assert(bool(res_col["collapsed_now"]) and bool(vb.get("collapsed_triggered")), "80%% HP loss triggers structural collapse")
 	var res3: Dictionary = vb.call("apply_damage", hp_c1, 0.0, 0.0, "torso")
 	_assert(bool(res3["defeated"]) and int(pb.get("remaining_pixels")) == 0, "lethal dmg defeats Varek and carves to 0 pixels")
 	vb.call("reset_for_fight")

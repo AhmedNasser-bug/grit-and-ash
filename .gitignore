@@ -1,6 +1,9 @@
 .godot/
 *.log
 *.tmp
+*.mp4
+!build/web/varek_boss_kill.mp4
+*.avi
 __pycache__/
 .DS_Store
 Thumbs.db

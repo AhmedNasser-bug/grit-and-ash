@@ -18,6 +18,7 @@ class Part extends RefCounted:
 	var base_alive: PackedByteArray = PackedByteArray()
 	var base_rgba: PackedByteArray = PackedByteArray()
 	var base_molten: PackedByteArray = PackedByteArray()
+	var base_outline: PackedByteArray = PackedByteArray()
 	var alive: PackedByteArray = PackedByteArray()
 	var rgba: PackedByteArray = PackedByteArray()
 	var alive_count: int = 0
@@ -61,12 +62,22 @@ func _finalize_part(p: Part) -> Part:
 	var n: int = p.w * p.h
 	p.alive.resize(n)
 	p.rgba.resize(n * 4)
+	p.base_outline.resize(n)
 	p.img = Image.create_empty(p.w, p.h, false, Image.FORMAT_RGBA8)
 	p.tex = ImageTexture.create_from_image(p.img)
 	var cnt: int = 0
-	for i: int in range(n):
-		if p.base_alive[i] == 1:
-			cnt += 1
+	for y: int in range(p.h):
+		for x: int in range(p.w):
+			var i: int = y * p.w + x
+			if p.base_alive[i] == 1:
+				cnt += 1
+				# Precompute 1px contour mask so carved pixels leave a crisp ghost-outline cue!
+				var is_edge: bool = (
+					x == 0 or x == p.w - 1 or y == 0 or y == p.h - 1 or
+					p.base_alive[i - 1] == 0 or p.base_alive[i + 1] == 0 or
+					p.base_alive[i - p.w] == 0 or p.base_alive[i + p.w] == 0
+				)
+				p.base_outline[i] = 1 if is_edge else 0
 	p.initial_count = cnt
 	p.alive_count = cnt
 	return p
@@ -287,7 +298,19 @@ func carve_for_hp(
 		var part: Part = parts[int(c["pi"])]
 		var idx: int = int(c["idx"])
 		part.alive[idx] = 0
-		part.rgba[idx * 4 + 3] = 0
+		var roff: int = idx * 4
+		if part.base_outline[idx] == 1:
+			# Haunted ember-ash contour ghost pixel preserves boss silhouette!
+			part.rgba[roff] = 165
+			part.rgba[roff + 1] = 86
+			part.rgba[roff + 2] = 66
+			part.rgba[roff + 3] = 108
+		else:
+			# Faint translucent smoke interior lets background show through craters
+			part.rgba[roff] = 42
+			part.rgba[roff + 1] = 24
+			part.rgba[roff + 2] = 30
+			part.rgba[roff + 3] = 38
 		part.alive_count = maxi(0, part.alive_count - 1)
 		part.dirty = true
 		remaining_pixels = maxi(0, remaining_pixels - 1)
@@ -311,6 +334,7 @@ func draw_body(canvas: CanvasItem, joints: Dictionary, opts: Dictionary) -> void
 	var flash: bool = bool(opts.get("flash", false))
 	var phase: int = int(opts.get("phase", 1))
 	var chilled: bool = bool(opts.get("chilled", false))
+	var collapsed: bool = bool(opts.get("collapsed", false))
 	var anim_time: float = float(opts.get("anim_time", 0.0))
 
 	var hip: Vector2 = joints["hip"] as Vector2
@@ -338,19 +362,19 @@ func draw_body(canvas: CanvasItem, joints: Dictionary, opts: Dictionary) -> void
 	elif phase == 2:
 		tint = Color(1.18, 0.92, 0.80, 1.0)
 
-	# Draw every destructible bone-bound pixel part with its EXACT carve transform!
+	# Draw every destructible bone-bound pixel part (always draws ghost silhouette even when 0 alive!)
 	for p: Part in parts:
-		if p.alive_count <= 0:
-			continue
 		var xf: Dictionary = _get_part_transform(p, joints)
 		canvas.draw_set_transform(xf["origin"] as Vector2, float(xf["rot"]), Vector2.ONE)
 		var dest_rect: Rect2 = Rect2(-p.pivot_px * PIXEL_SIZE, Vector2(float(p.w), float(p.h)) * PIXEL_SIZE)
 		canvas.draw_texture_rect(p.tex, dest_rect, false, tint)
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# Colossal notched rust greatsword along weapon bone
+	# Colossal notched rust greatsword along weapon bone (dimmed/ghosted once collapsed!)
 	var wp: Vector2 = Vector2(-w_dir.y, w_dir.x) * (3.6 * scale_h * 0.58)
 	var b_col: Color = Color(0.56, 0.28, 0.20) if phase == 1 else Color(1.0, 0.44, 0.14)
+	if collapsed:
+		b_col = Color(0.36, 0.22, 0.20, 0.62)
 	if flash:
 		b_col = Color.WHITE
 	var blade: PackedVector2Array = PackedVector2Array([

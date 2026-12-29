@@ -44,10 +44,16 @@ var molten_waves: Array[Dictionary] = []
 var ash_motes: Array[Dictionary] = []
 var _bg_time: float = 0.0
 
-# Demo / screenshot capture mode (--capture-sf2-demo=<dir>)
+# Demo / screenshot capture mode (--capture-sf2-demo=<dir>) and full boss-kill bot (--record-boss-kill)
 var _demo_mode: bool = false
 var _demo_frame: int = 0
 var _demo_dir: String = ""
+var _bot_mode: bool = false
+var _bot_frame: int = 0
+var _bot_post_win_frames: int = 0
+var _bot_attack_cd: int = 0
+var _bot_swap_done_p2: bool = false
+var _bot_swings: int = 0
 
 func _ready() -> void:
 	for i: int in range(32):
@@ -73,6 +79,7 @@ func _ready() -> void:
 	varek.boss_phase2_started.connect(_on_boss_phase2)
 	varek.boss_poise_broken.connect(_on_boss_poise_broken)
 	varek.boss_shocked.connect(_on_boss_shocked)
+	varek.boss_collapsed.connect(_on_boss_collapsed)
 	varek.boss_pixels_carved.connect(_on_boss_pixels_carved)
 	varek.boss_sand_shed.connect(_on_boss_sand_shed)
 	varek.boss_defeated.connect(_on_boss_defeated)
@@ -87,8 +94,14 @@ func _ready() -> void:
 		if arg.begins_with("--capture-sf2-demo="):
 			_demo_mode = true
 			_demo_dir = arg.trim_prefix("--capture-sf2-demo=")
+		elif arg == "--record-boss-kill":
+			_bot_mode = true
+			_setup_bot_build()
 
 	start_new_run()
+	if _bot_mode:
+		# Equip greatsword on start for dramatic Pyre cleaves + swap into Cryo gauntlets
+		player.swap_weapon()
 
 func start_new_run() -> void:
 	GameState.attempts += 1
@@ -244,6 +257,15 @@ func _on_boss_shocked() -> void:
 	sand_world.trigger_rolling_siphon(hud.get_vessel_world_pos(), 0.82)
 	AudioSynth.play_sfx("poise_break", 2.5, 1.25)
 	hud.show_banner("SHOCK! ARMOR FRACTURED", Color(1.0, 0.94, 0.40), 1.7)
+
+func _on_boss_collapsed() -> void:
+	trigger_slowmo(0.45, 0.25)
+	hitstop_frames = 9
+	add_shake(0.84)
+	trigger_flash(Color(1.0, 0.44, 0.16), 0.40)
+	cam_zoom_target = 1.09
+	AudioSynth.play_sfx("poise_break", 2.2, 0.78)
+	hud.show_banner("STRUCTURE COLLAPSED! FINISH HIM!", Color(1.0, 0.52, 0.22), 1.9)
 
 func _on_boss_defeated() -> void:
 	run_is_victory = true
@@ -499,6 +521,8 @@ func _physics_process(delta: float) -> void:
 
 	if _demo_mode:
 		_step_demo_capture()
+	elif _bot_mode:
+		_step_boss_kill_bot()
 
 	flash_alpha = maxf(0.0, flash_alpha - delta * 2.2)
 	shake_trauma = maxf(0.0, shake_trauma - delta * 3.1)
@@ -725,3 +749,133 @@ func _step_demo_capture() -> void:
 			img_a.save_png(_demo_dir.path_join("sf2_armory.png"))
 		GameState.reset_save()
 		get_tree().quit()
+
+func _setup_bot_build() -> void:
+	GameState.reset_save()
+	GameState.selected_cycle = 1
+	GameState.stat_levels["attack_power"] = 4
+	GameState.stat_levels["attack_speed"] = 3
+	GameState.stat_levels["poise_break"] = 3
+	GameState.stat_levels["max_hp"] = 5
+	GameState.stat_levels["stamina"] = 4
+	GameState.stat_levels["sand_yield"] = 3
+	for mid: String in GameState.unlocked_moves.keys():
+		GameState.unlocked_moves[mid] = true
+	GameState.unlocked_weapons["gauntlets"] = true
+	GameState.unlocked_weapons["greatsword"] = true
+	GameState.equipped_weapons = ["gauntlets", "greatsword"]
+	GameState.unlocked_enchants["cryo"] = true
+	GameState.unlocked_enchants["pyre"] = true
+	GameState.weapon_enchants["gauntlets"] = "cryo"
+	GameState.weapon_enchants["greatsword"] = "pyre"
+
+func _step_boss_kill_bot() -> void:
+	_bot_frame += 1
+	if _bot_frame > 2100:
+		GameState.reset_save()
+		get_tree().quit()
+		return
+
+	if game_phase == Phase.CRUCIBLE:
+		_bot_post_win_frames += 1
+		touch.dir_vec = Vector2.ZERO
+		if _bot_post_win_frames == 55:
+			crucible.show_tab("armory")
+		elif _bot_post_win_frames >= 95:
+			GameState.reset_save()
+			get_tree().quit()
+		return
+
+	if game_phase != Phase.FIGHT:
+		touch.dir_vec = Vector2.ZERO
+		return
+
+	# Let 2-line clash intro breathe cleanly at the start
+	if _bot_frame < 46:
+		touch.dir_vec = Vector2.ZERO
+		return
+
+	if _bot_attack_cd > 0:
+		_bot_attack_cd -= 1
+
+	var dx: float = varek.position.x - player.position.x
+	var abs_dx: float = absf(dx)
+	var dir_to_boss: float = 1.0 if dx >= 0.0 else -1.0
+	var bot_dir: Vector2 = Vector2.ZERO
+
+	# 1. React cleanly to Varek's universal Gold / Crimson / Cyan telegraphs!
+	if varek.active_telegraph == "gold" and abs_dx < 118.0 and varek.state_frame >= 8:
+		player.queue_buffered_action("parry")
+		touch.dir_vec = Vector2.ZERO
+		return
+	elif varek.active_telegraph == "crimson" and abs_dx < 130.0 and varek.state_frame >= 12:
+		# Roll through/under Titan overhead or charge!
+		bot_dir = Vector2(dir_to_boss, 1.0)
+		touch.dir_vec = bot_dir
+		return
+	elif varek.active_telegraph == "cyan" and abs_dx < 128.0 and varek.state_frame >= 8:
+		# Frontflip over low sweep into aerial head-hunter!
+		bot_dir = Vector2(dir_to_boss, -1.0)
+		touch.dir_vec = bot_dir
+		if not player.on_ground:
+			player.queue_buffered_action("weapon")
+		return
+
+	# Keep closing distance into melee range
+	if abs_dx > 72.0:
+		bot_dir = Vector2(dir_to_boss, 0.0)
+		if abs_dx > 140.0 and _bot_frame % 35 == 0:
+			player.trigger_double_tap_dash(int(dir_to_boss))
+		touch.dir_vec = bot_dir
+		return
+
+	# Mid-fight weapon swap to showcase Cryo chill -> Pyre Greatsword x2.5 SHATTER!
+	if varek.phase == 2 and not _bot_swap_done_p2:
+		_bot_swap_done_p2 = true
+		player.queue_buffered_action("swap")
+		touch.dir_vec = Vector2.ZERO
+		return
+
+	# Fire EX Shatter Finisher whenever full!
+	if player.ex_meter >= 100.0 and _bot_attack_cd <= 0:
+		player.queue_buffered_action("ex")
+		_bot_attack_cd = 18
+		touch.dir_vec = Vector2.ZERO
+		return
+
+	# When Varek is kneeling (Poise Break / SHOCK), snipe his dropped horned HEAD!
+	if varek.state == VarekBoss.State.STAGGERED and _bot_attack_cd <= 0:
+		bot_dir = Vector2(0.0, -1.0)
+		touch.dir_vec = bot_dir
+		player.queue_buffered_action("weapon")
+		_bot_attack_cd = 11
+		return
+
+	# Close-range offensive variety: low knee kicks (carves knee chunks!), combos, rising head hits, swaps
+	if _bot_attack_cd <= 0:
+		_bot_swings += 1
+		var cycle_i: int = _bot_swings % 6
+		if cycle_i == 0:
+			# Low sweep kick -> carves Varek's knee pixels!
+			bot_dir = Vector2(0.0, 1.0)
+			player.queue_buffered_action("kick")
+			_bot_attack_cd = 14
+		elif cycle_i == 2:
+			# Swap weapon mid-fight (Cryo Gauntlets <-> Pyre Greatsword)
+			if varek.is_chilled() and player.current_weapon == "gauntlets":
+				player.queue_buffered_action("swap")
+				_bot_attack_cd = 8
+			else:
+				bot_dir = Vector2(0.0, -1.0)
+				player.queue_buffered_action("weapon")
+				_bot_attack_cd = 14
+		elif cycle_i == 4:
+			# Heavy forward lunge
+			bot_dir = Vector2(dir_to_boss, 0.0)
+			player.queue_buffered_action("weapon")
+			_bot_attack_cd = 16
+		else:
+			bot_dir = Vector2.ZERO
+			player.queue_buffered_action("weapon")
+			_bot_attack_cd = 11
+	touch.dir_vec = bot_dir

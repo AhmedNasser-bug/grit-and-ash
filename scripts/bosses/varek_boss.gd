@@ -8,6 +8,7 @@ signal boss_footstep(world_x: float)
 signal boss_phase2_started()
 signal boss_poise_broken()
 signal boss_shocked()
+signal boss_collapsed()
 signal boss_pixels_carved(carved_points: Array, hit_dir: Vector2)
 signal boss_sand_shed(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float)
 signal boss_defeated()
@@ -33,6 +34,7 @@ enum State {
 	RECOVER,
 	STAGGERED,
 	PHASE2_ROAR,
+	COLLAPSED,
 	DEAD,
 }
 
@@ -49,6 +51,7 @@ var base_damage: float = 17.0
 var speed_mult: float = 1.0
 var phase: int = 1
 var phase2_triggered: bool = false
+var collapsed_triggered: bool = false
 
 var max_poise: float = 100.0
 var poise: float = 100.0
@@ -107,6 +110,8 @@ func _init_poses() -> void:
 
 	# Staggered / SHOCK KNEEL — drops horned head RIGHT INTO STANDING EXECUTION RANGE!
 	_poses["kneel"] = SkeletonRig.Pose.make(2, 10.5, 138, 154, 18, 74, 34, 48, -46, 74, 52, 44, 88)
+	# 80% Structural Collapse — slumped low onto knees & forearms, sword resting along flagstones!
+	_poses["collapsed"] = SkeletonRig.Pose.make(3, 14.5, 118, 132, 32, 82, 58, 92, -62, 78, 66, 62, 92)
 	_poses["roar"] = SkeletonRig.Pose.make(0, -1, 198, 202, -36, 150, 142, 166, -26, 8, 26, 18, 228)
 
 func reset_for_fight() -> void:
@@ -116,6 +121,7 @@ func reset_for_fight() -> void:
 	speed_mult = GameState.get_cycle_speed_mult()
 	phase = 1
 	phase2_triggered = false
+	collapsed_triggered = false
 	max_poise = 100.0 * (1.0 + float(GameState.selected_cycle - 1) * 0.18)
 	poise = max_poise
 	poise_regen_delay = 0
@@ -159,7 +165,7 @@ func is_chilled() -> bool:
 	return chill_timer > 0.0
 
 func can_be_thrown() -> bool:
-	return state == State.IDLE or state == State.APPROACH or state == State.RECOVER or state == State.STAGGERED
+	return state == State.IDLE or state == State.APPROACH or state == State.RECOVER or state == State.STAGGERED or state == State.COLLAPSED
 
 func apply_chill(duration: float) -> void:
 	chill_timer = maxf(chill_timer, duration)
@@ -172,6 +178,7 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: 
 		"poise_broken": false,
 		"shocked": false,
 		"phase2_now": false,
+		"collapsed_now": false,
 		"defeated": false,
 	}
 	if state == State.DEAD or state == State.PHASE2_ROAR:
@@ -201,8 +208,8 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: 
 	if hit_zone == "head" and state != State.STAGGERED:
 		shock_buildup += 38.0
 
-	if state == State.STAGGERED:
-		velocity.x = knock_x * 0.28
+	if state == State.STAGGERED or state == State.COLLAPSED:
+		velocity.x = knock_x * 0.24
 	else:
 		velocity.x = knock_x * 0.09
 		poise = maxf(0.0, poise - poise_amount)
@@ -241,6 +248,13 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: 
 		active_telegraph = "crimson"
 		result["phase2_now"] = true
 		boss_phase2_started.emit()
+	elif not collapsed_triggered and hp <= max_hp * 0.20 and hp > 0.0:
+		collapsed_triggered = true
+		state = State.COLLAPSED
+		state_frame = 0
+		active_telegraph = ""
+		result["collapsed_now"] = true
+		boss_collapsed.emit()
 
 	return result
 
@@ -499,8 +513,15 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 				active_telegraph = ""
 				state = State.APPROACH
 				state_frame = 0
+		State.COLLAPSED:
+			target_pose = _poses["collapsed"]
+			blend_speed = 0.22
+			velocity.x = lerpf(velocity.x, 0.0, 0.28)
+			if state_frame == 1:
+				boss_sand_shed.emit(position + Vector2(0.0, -48.0), 48, Vector2(0.0, -1.0), 35.0, 120.0)
+				boss_floor_slam.emit(position.x, 42.0, 120.0, 115.0, false, -1)
 		State.DEAD:
-			target_pose = _poses["kneel"]
+			target_pose = _poses["collapsed"]
 			velocity.x = 0.0
 
 	velocity.y += GRAVITY * dt
@@ -548,6 +569,7 @@ func _draw() -> void:
 		"flash": hit_flash_frames > 0,
 		"phase": phase,
 		"chilled": is_chilled(),
+		"collapsed": (state == State.COLLAPSED),
 		"anim_time": _anim_time,
 	})
 
