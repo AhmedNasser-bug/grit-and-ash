@@ -10,8 +10,8 @@ signal player_died()
 signal player_interaction()
 
 const FLOOR_Y: float = 236.0
-const LEFT_X: float = 34.0
-const RIGHT_X: float = 446.0
+const LEFT_X: float = 48.0
+const RIGHT_X: float = 812.0
 const GRAVITY: float = 980.0
 const WALK_SPEED: float = 152.0
 const DASH_SPEED: float = 285.0
@@ -152,7 +152,7 @@ func reset_for_fight() -> void:
 	current_weapon = GameState.equipped_weapons[0] if GameState.equipped_weapons.size() > 0 else "gauntlets"
 	if current_weapon == "":
 		current_weapon = "gauntlets"
-	position = Vector2(132.0, FLOOR_Y)
+	position = Vector2(290.0, FLOOR_Y)
 	velocity = Vector2.ZERO
 	facing = 1
 	on_ground = true

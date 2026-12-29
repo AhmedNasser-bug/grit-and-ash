@@ -4,6 +4,11 @@ extends Control
 signal action_clicked(weapon_id: String)
 signal enchant_clicked(weapon_id: String, enchant_id: String)
 
+const TEX_GAUNTLETS: Texture2D = preload("res://assets/ui_icons/gauntlets.png")
+const TEX_GREATSWORD: Texture2D = preload("res://assets/ui_icons/greatsword.png")
+const TEX_PYRE: Texture2D = preload("res://assets/ui_icons/pyre.png")
+const TEX_CRYO: Texture2D = preload("res://assets/ui_icons/cryo.png")
+
 var weapon_id: String = "gauntlets"
 var _time: float = 0.0
 
@@ -89,11 +94,17 @@ func _draw() -> void:
 		draw_rect(rib, Color(1.0, 0.82, 0.30), false, 1.0)
 		draw_string(font, Vector2(rib.position.x, rib.position.y + 8.0), "S%d" % (eq_slot + 1), HORIZONTAL_ALIGNMENT_CENTER, rib.size.x, 6, Color(1.0, 0.90, 0.48))
 
-	# --- HANDMADE ILLUSTRATED WEAPON ART ---
-	if weapon_id == "gauntlets":
-		_draw_gauntlets_art(art_c, accent, enchant_id)
-	else:
-		_draw_greatsword_art(art_c, accent, enchant_id)
+	# --- REAL CC0 PIXEL-ART WEAPON SPRITE ---
+	var bob: float = sin(_time * 3.0) * 1.8
+	var w_tex: Texture2D = TEX_GAUNTLETS if weapon_id == "gauntlets" else TEX_GREATSWORD
+	var ico_sz: float = minf(art_rect.size.y * 0.86, 52.0)
+	draw_texture_rect(w_tex, Rect2(art_c.x - ico_sz * 0.5, art_c.y - ico_sz * 0.5 + bob, ico_sz, ico_sz), false, Color.WHITE)
+	if enchant_id == "pyre":
+		draw_texture_rect(TEX_PYRE, Rect2(art_c.x + ico_sz * 0.25, art_c.y - ico_sz * 0.52 + bob * 0.5, 16.0, 16.0), false, Color(1.0, 1.0, 1.0, 0.88))
+	elif enchant_id == "cryo":
+		draw_texture_rect(TEX_CRYO, Rect2(art_c.x + ico_sz * 0.25, art_c.y - ico_sz * 0.52 + bob * 0.5, 16.0, 16.0), false, Color(1.0, 1.0, 1.0, 0.88))
+	if enchant_id != "none":
+		_draw_card_enchant_fx(art_c, enchant_id, 1.0)
 
 	# --- 3 VISUAL STAT BARS (SPD, RNG, SAND) ---
 	var sy: float = art_rect.end.y + 7.0

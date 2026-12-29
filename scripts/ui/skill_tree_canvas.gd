@@ -4,6 +4,20 @@ extends Control
 signal node_selected(node_id: String, node_kind: String)
 signal node_buy_requested(node_id: String, node_kind: String)
 
+const NODE_ICONS: Dictionary = {
+	"sand_yield": preload("res://assets/ui_icons/sand_yield.png"),
+	"attack_power": preload("res://assets/ui_icons/attack_power.png"),
+	"attack_speed": preload("res://assets/ui_icons/stamina.png"),
+	"cancel_chains": preload("res://assets/ui_icons/cancel_chains.png"),
+	"shatter_finisher": preload("res://assets/ui_icons/attack_speed.png"),
+	"poise_break": preload("res://assets/ui_icons/poise_break.png"),
+	"dash_strike": preload("res://assets/ui_icons/dash_strike.png"),
+	"parry_mastery": preload("res://assets/ui_icons/parry_mastery.png"),
+	"max_hp": preload("res://assets/ui_icons/max_hp.png"),
+	"stamina": preload("res://assets/ui_icons/air_dash.png"),
+	"air_dash": preload("res://assets/ui_icons/shatter_finisher.png"),
+}
+
 var selected_id: String = "attack_power"
 var _time: float = 0.0
 var _sparks: Array[Dictionary] = []
@@ -214,50 +228,10 @@ func _draw_diamond_outline(c: Vector2, r: float, col: Color, w: float) -> void:
 	draw_polyline(pts, col, w)
 
 func _draw_node_icon(id: String, p: Vector2, s: float, col: Color) -> void:
-	match id:
-		"sand_yield": # Hourglass
-			draw_line(p + Vector2(-s, -s), p + Vector2(s, -s), col, 1.5)
-			draw_line(p + Vector2(-s, s), p + Vector2(s, s), col, 1.5)
-			draw_line(p + Vector2(-s, -s), p + Vector2(s, s), col, 1.2)
-			draw_line(p + Vector2(s, -s), p + Vector2(-s, s), col, 1.2)
-		"attack_power": # Blade
-			draw_line(p + Vector2(-s, s), p + Vector2(s, -s), col, 2.0)
-			draw_line(p + Vector2(-s * 0.6, 0.0), p + Vector2(0.0, s * 0.6), col, 1.4)
-		"attack_speed": # Lightning bolt
-			draw_polyline(PackedVector2Array([
-				p + Vector2(s * 0.3, -s),
-				p + Vector2(-s * 0.5, 0.0),
-				p + Vector2(s * 0.2, 0.0),
-				p + Vector2(-s * 0.4, s),
-			]), col, 1.7)
-		"cancel_chains": # Linked rings
-			draw_arc(p + Vector2(-s * 0.38, 0.0), s * 0.52, 0.0, TAU, 10, col, 1.4)
-			draw_arc(p + Vector2(s * 0.38, 0.0), s * 0.52, 0.0, TAU, 10, col, 1.4)
-		"shatter_finisher": # 4-point starburst
-			draw_line(p + Vector2(-s, 0.0), p + Vector2(s, 0.0), col, 1.8)
-			draw_line(p + Vector2(0.0, -s), p + Vector2(0.0, s), col, 1.8)
-			draw_circle(p, s * 0.34, col)
-		"poise_break": # Warhammer
-			draw_line(p + Vector2(0.0, s), p + Vector2(0.0, -s * 0.4), col, 1.6)
-			draw_rect(Rect2(p.x - s * 0.85, p.y - s * 0.9, s * 1.7, s * 0.72), col)
-		"dash_strike": # Double arrow lunge
-			draw_polyline(PackedVector2Array([p + Vector2(-s, -s * 0.6), p + Vector2(0.0, 0.0), p + Vector2(-s, s * 0.6)]), col, 1.5)
-			draw_polyline(PackedVector2Array([p + Vector2(-s * 0.1, -s * 0.6), p + Vector2(s, 0.0), p + Vector2(-s * 0.1, s * 0.6)]), col, 1.7)
-		"parry_mastery": # Radiant shield
-			draw_polyline(PackedVector2Array([
-				p + Vector2(-s * 0.75, -s * 0.75),
-				p + Vector2(s * 0.75, -s * 0.75),
-				p + Vector2(s * 0.75, s * 0.1),
-				p + Vector2(0.0, s),
-				p + Vector2(-s * 0.75, s * 0.1),
-				p + Vector2(-s * 0.75, -s * 0.75),
-			]), col, 1.7)
-		"max_hp": # Plus / vitality crest
-			draw_rect(Rect2(p.x - s * 0.28, p.y - s * 0.8, s * 0.56, s * 1.6), col)
-			draw_rect(Rect2(p.x - s * 0.8, p.y - s * 0.28, s * 1.6, s * 0.56), col)
-		"stamina": # Swirling wind ring
-			draw_arc(p, s * 0.72, -0.4, PI * 1.5, 14, col, 1.7)
-			draw_circle(p + Vector2(s * 0.2, -s * 0.5), 1.4, col)
-		"air_dash": # Wing chevron
-			draw_polyline(PackedVector2Array([p + Vector2(-s, s * 0.4), p + Vector2(0.0, -s * 0.7), p + Vector2(s, s * 0.4)]), col, 1.8)
-			draw_line(p + Vector2(-s * 0.5, s * 0.75), p + Vector2(s * 0.5, s * 0.75), col, 1.4)
+	if NODE_ICONS.has(id):
+		var t: Texture2D = NODE_ICONS[id] as Texture2D
+		var sz: float = s * 2.1
+		var tint: Color = Color.WHITE if col.a > 0.8 and col.r + col.g + col.b > 1.7 else Color(0.68, 0.64, 0.72, 0.72)
+		draw_texture_rect(t, Rect2(p.x - sz * 0.5, p.y - sz * 0.5, sz, sz), false, tint)
+		return
+	draw_circle(p, s * 0.5, col)

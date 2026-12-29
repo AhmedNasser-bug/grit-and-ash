@@ -68,49 +68,49 @@ const STAT_DEFS: Array[Dictionary] = [
 	{
 		"id": "attack_power",
 		"name": "IRON EDGE",
-		"desc": "+18% attack damage per level",
-		"base_cost": 25.0,
-		"cost_mult": 1.42,
+		"desc": "+16% attack damage per level",
+		"base_cost": 40.0,
+		"cost_mult": 1.48,
 		"max_level": 50,
 	},
 	{
 		"id": "attack_speed",
 		"name": "QUICKSILVER",
 		"desc": "Shaves startup & recovery frames",
-		"base_cost": 40.0,
-		"cost_mult": 1.55,
+		"base_cost": 65.0,
+		"cost_mult": 1.58,
 		"max_level": 12,
 	},
 	{
 		"id": "max_hp",
 		"name": "ASHEN HIDE",
-		"desc": "+22 max HP per level",
-		"base_cost": 25.0,
-		"cost_mult": 1.40,
+		"desc": "+18 max HP per level",
+		"base_cost": 35.0,
+		"cost_mult": 1.44,
 		"max_level": 50,
 	},
 	{
 		"id": "stamina",
 		"name": "IRON LUNGS",
 		"desc": "+14 stamina & +15% regen/lvl",
-		"base_cost": 30.0,
-		"cost_mult": 1.45,
+		"base_cost": 45.0,
+		"cost_mult": 1.48,
 		"max_level": 25,
 	},
 	{
 		"id": "poise_break",
 		"name": "SUNDER WEIGHT",
 		"desc": "+22% poise damage per level",
-		"base_cost": 35.0,
-		"cost_mult": 1.48,
+		"base_cost": 55.0,
+		"cost_mult": 1.52,
 		"max_level": 30,
 	},
 	{
 		"id": "sand_yield",
 		"name": "SIPHON VESSEL",
 		"desc": "+28% sand carved & harvested",
-		"base_cost": 30.0,
-		"cost_mult": 1.44,
+		"base_cost": 45.0,
+		"cost_mult": 1.50,
 		"max_level": 50,
 	},
 ]
@@ -120,31 +120,31 @@ const MOVE_DEFS: Array[Dictionary] = [
 		"id": "cancel_chains",
 		"name": "CANCEL CHAINS",
 		"desc": "Cancel Light hits straight into Heavy & EX",
-		"cost": 80.0,
+		"cost": 160.0,
 	},
 	{
 		"id": "dash_strike",
 		"name": "DASH STRIKE",
 		"desc": "Attack during Roll for a lunging punish",
-		"cost": 110.0,
+		"cost": 240.0,
 	},
 	{
 		"id": "parry_mastery",
 		"name": "PARRY MASTERY",
 		"desc": "+4f Perfect Parry window & x4 sand burst",
-		"cost": 140.0,
+		"cost": 320.0,
 	},
 	{
 		"id": "air_dash",
 		"name": "AIR DASH",
 		"desc": "Press Roll mid-air for an i-frame burst dash",
-		"cost": 180.0,
+		"cost": 420.0,
 	},
 	{
 		"id": "shatter_finisher",
 		"name": "EX SHATTER",
 		"desc": "Unlocks invincible EX Finisher at 100 EX",
-		"cost": 260.0,
+		"cost": 650.0,
 	},
 ]
 
@@ -159,7 +159,7 @@ const WEAPON_DEFS: Array[Dictionary] = [
 		"id": "greatsword",
 		"name": "EXECUTIONER GREATSWORD",
 		"desc": "Massive hitstop cleaves, reach & armor shear",
-		"cost": 120.0,
+		"cost": 340.0,
 	},
 ]
 
@@ -175,14 +175,14 @@ const ENCHANT_DEFS: Array[Dictionary] = [
 		"id": "pyre",
 		"name": "PYRE",
 		"desc": "Ignites sand dunes into burning ember DoT",
-		"cost": 160.0,
+		"cost": 480.0,
 		"color": Color(1.0, 0.46, 0.14),
 	},
 	{
 		"id": "cryo",
 		"name": "CRYO",
 		"desc": "Freezes dunes; slows boss & x2.5 Heavy SHATTER",
-		"cost": 200.0,
+		"cost": 620.0,
 		"color": Color(0.32, 0.88, 1.0),
 	},
 ]
@@ -447,7 +447,7 @@ func has_affordable_in_tab(tab_name: String) -> bool:
 
 func get_player_base_damage() -> float:
 	var lvl: int = get_stat_level("attack_power")
-	var dmg: float = 13.0 * (1.0 + float(lvl) * 0.18)
+	var dmg: float = 10.0 * (1.0 + float(lvl) * 0.16)
 	if is_mastery_claimed("parry_5"):
 		dmg *= 1.15
 	return dmg
@@ -461,7 +461,7 @@ func get_player_speed_mult() -> float:
 
 func get_player_max_hp() -> float:
 	var lvl: int = get_stat_level("max_hp")
-	var hp: float = 100.0 + float(lvl) * 22.0
+	var hp: float = 90.0 + float(lvl) * 18.0
 	if is_mastery_claimed("no_hit_20"):
 		hp += 25.0
 	return hp

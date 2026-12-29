@@ -292,7 +292,7 @@ func carve_for_hp(
 	)
 
 	var take: int = mini(to_carve, candidates.size())
-	var emit_stride: int = maxi(1, int(ceilf(float(take) / 88.0)))
+	var emit_stride: int = maxi(1, int(ceilf(float(take) / 26.0))) # crisp heavy chunks, zero clutter!
 	for i: int in range(take):
 		var c: Dictionary = candidates[i]
 		var part: Part = parts[int(c["pi"])]

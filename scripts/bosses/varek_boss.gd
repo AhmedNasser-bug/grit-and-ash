@@ -15,8 +15,8 @@ signal boss_defeated()
 
 # TITAN-PLUS SCALE: ~120px tall vs 44px Ashborn player (~2.72x — slightly taller than SF2 Titan!)
 const FLOOR_Y: float = 236.0
-const LEFT_X: float = 56.0
-const RIGHT_X: float = 424.0
+const LEFT_X: float = 76.0
+const RIGHT_X: float = 784.0
 const GRAVITY: float = 920.0
 const SCALE_H: float = 2.72
 const WEAPON_LEN: float = 104.0
@@ -115,14 +115,14 @@ func _init_poses() -> void:
 	_poses["roar"] = SkeletonRig.Pose.make(0, -1, 198, 202, -36, 150, 142, 166, -26, 8, 26, 18, 228)
 
 func reset_for_fight() -> void:
-	max_hp = roundf(440.0 * GameState.get_cycle_hp_mult())
+	max_hp = roundf(1400.0 * GameState.get_cycle_hp_mult())
 	hp = max_hp
-	base_damage = 17.0 * GameState.get_cycle_dmg_mult()
+	base_damage = 22.0 * GameState.get_cycle_dmg_mult()
 	speed_mult = GameState.get_cycle_speed_mult()
 	phase = 1
 	phase2_triggered = false
 	collapsed_triggered = false
-	max_poise = 100.0 * (1.0 + float(GameState.selected_cycle - 1) * 0.18)
+	max_poise = 140.0 * (1.0 + float(GameState.selected_cycle - 1) * 0.18)
 	poise = max_poise
 	poise_regen_delay = 0
 	shock_buildup = 0.0
@@ -135,7 +135,7 @@ func reset_for_fight() -> void:
 	_pattern_index = 0
 	_step_tick = 0
 	_swing_smear_timer = 0.0
-	position = Vector2(342.0, FLOOR_Y)
+	position = Vector2(560.0, FLOOR_Y)
 	velocity = Vector2.ZERO
 	facing = -1
 	state = State.INTRO

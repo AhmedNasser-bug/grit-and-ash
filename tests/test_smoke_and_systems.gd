@@ -27,10 +27,11 @@ func _run_tests() -> void:
 
 	gs.call("reset_save")
 
-	# 1. GameState progression & upgrades
-	gs.call("add_sand", 500.0)
-	_assert(float(gs.get("sand")) >= 500.0, "add_sand should credit 500")
+	# 1. GameState progression & upgrades (balanced for 10-20 fights on Boss #1)
+	gs.call("add_sand", 1200.0)
+	_assert(float(gs.get("sand")) >= 1200.0, "add_sand should credit 1200")
 	var dmg_before: float = float(gs.call("get_player_base_damage"))
+	_assert(dmg_before <= 14.0, "Run 1 base damage tuned for 10-20 fight curve (got %.1f)" % dmg_before)
 	_assert(bool(gs.call("buy_stat", "attack_power")), "buy_stat attack_power should succeed")
 	_assert(float(gs.call("get_player_base_damage")) > dmg_before, "attack_power should raise damage")
 	_assert(bool(gs.call("buy_weapon", "greatsword")), "buy_weapon greatsword should succeed")
@@ -76,12 +77,12 @@ func _run_tests() -> void:
 	var sw: Node2D = sw_script.new() as Node2D
 	root.add_child(sw)
 	sw.call("clear_world")
-	sw.call("spawn_sand_burst", Vector2(240.0, 180.0), 90, Vector2(0.0, -1.0), 30.0, 100.0, 1)
-	_assert(int(sw.get("active_grain_count")) == 90, "spawn_sand_burst spawns 90 grains")
-	for i: int in range(90):
+	sw.call("spawn_sand_burst", Vector2(430.0, 180.0), 42, Vector2(0.0, -1.0), 25.0, 75.0, 1)
+	_assert(int(sw.get("active_grain_count")) == 42, "spawn_sand_burst spawns 42 heavy low-clutter grains")
+	for i: int in range(60):
 		sw.call("step_simulation", 1.0 / 60.0)
 	var settled_before: int = int(sw.get("settled_grain_count"))
-	_assert(settled_before > 30, "sand settles onto floor dunes (got %d)" % settled_before)
+	_assert(settled_before > 18, "heavy sand settles rapidly onto floor dunes (got %d)" % settled_before)
 	var swept: int = int(sw.call("trigger_rolling_siphon", Vector2(442.0, 13.0), 0.80))
 	_assert(swept > 0 and int(sw.get("settled_grain_count")) <= int(ceilf(float(settled_before) * 0.25)) + 1, "rolling siphon sweeps >=75%% of floor sand mid-fight")
 	sw.call("start_siphon", Vector2(442.0, 13.0))

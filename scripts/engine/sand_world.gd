@@ -3,21 +3,21 @@ extends Node2D
 
 signal siphon_grain_arrived(count: int)
 
-# Lightweight mobile-smooth grid: 160x90 at 3x scale = 480x270 (2.25x fewer pixels!)
-const GRID_W: int = 160
+# Wide 860px arena sand grid: 288x90 at 3x scale — heavy, crisp, low-clutter!
+const GRID_W: int = 288
 const GRID_H: int = 90
 const CELL_SCALE: float = 3.0
-const WORLD_W: float = 480.0
+const WORLD_W: float = 860.0
 const WORLD_H: float = 270.0
 const FLOOR_Y: float = 236.0
 const GRID_FLOOR_Y: int = 79
-const LEFT_WALL_X: float = 24.0
-const RIGHT_WALL_X: float = 456.0
-const GRID_LEFT_X: int = 8
-const GRID_RIGHT_X: int = 152
+const LEFT_WALL_X: float = 40.0
+const RIGHT_WALL_X: float = 820.0
+const GRID_LEFT_X: int = 13
+const GRID_RIGHT_X: int = 274
 
-const MAX_PARTICLES: int = 450
-const MAX_SETTLED_CELLS: int = 220
+const MAX_PARTICLES: int = 280
+const MAX_SETTLED_CELLS: int = 180
 
 enum Mat {
 	EMPTY = 0,
@@ -121,13 +121,13 @@ func clear_world() -> void:
 	_flush_image()
 
 func seed_ambient_dunes() -> void:
-	for i: int in range(18):
-		var wx: float = _rng.randf_range(34.0, 120.0)
-		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 8.0)
+	for i: int in range(14):
+		var wx: float = _rng.randf_range(64.0, 210.0)
+		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 6.0)
 		_place_settled_world(wx, wy, cycle_material)
-	for i: int in range(20):
-		var wx: float = _rng.randf_range(350.0, 446.0)
-		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 9.0)
+	for i: int in range(16):
+		var wx: float = _rng.randf_range(650.0, 795.0)
+		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 7.0)
 		_place_settled_world(wx, wy, cycle_material)
 	_dirty_image = true
 
@@ -152,7 +152,7 @@ func _init_timer_for_mat(mat: int) -> int:
 
 func spawn_sand_burst(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float, mat: int = -1, spread_rad: float = 0.72) -> void:
 	var use_mat: int = mat if mat >= 1 else cycle_material
-	var capped: int = mini(count, 96) # keep bursts punchy & lag-free on phones
+	var capped: int = mini(count, 42) # crisp grounded chunks, zero screen clutter
 	var base_angle: float = dir.angle() if dir.length_squared() > 0.001 else -PI * 0.5
 	for i: int in range(capped):
 		var slot: int = p_cursor
@@ -163,10 +163,10 @@ func spawn_sand_burst(world_pos: Vector2, count: int, dir: Vector2, speed_min: f
 		p_homing[slot] = 0
 		var ang: float = base_angle + _rng.randf_range(-spread_rad, spread_rad)
 		var spd: float = _rng.randf_range(speed_min, speed_max)
-		p_x[slot] = clampf(world_pos.x + _rng.randf_range(-6.0, 6.0), LEFT_WALL_X + 2.0, RIGHT_WALL_X - 2.0)
-		p_y[slot] = clampf(world_pos.y + _rng.randf_range(-6.0, 6.0), 4.0, FLOOR_Y - 2.0)
+		p_x[slot] = clampf(world_pos.x + _rng.randf_range(-4.0, 4.0), LEFT_WALL_X + 2.0, RIGHT_WALL_X - 2.0)
+		p_y[slot] = clampf(world_pos.y + _rng.randf_range(-4.0, 4.0), 4.0, FLOOR_Y - 2.0)
 		p_vx[slot] = cos(ang) * spd
-		p_vy[slot] = sin(ang) * spd - _rng.randf_range(18.0, 72.0)
+		p_vy[slot] = sin(ang) * spd - _rng.randf_range(8.0, 32.0)
 		p_mat[slot] = use_mat
 		p_shade[slot] = _rng.randi_range(0, 255)
 		p_age[slot] = 0.0
@@ -257,21 +257,20 @@ func sample_hazard_at(world_x: float, half_width_px: float) -> Dictionary:
 		"cryo_count": cryo_count,
 	}
 
-# MID-FIGHT ROLLING SIPHON (keeps sand accumulation lag-free + constant dopamine!)
+# MID-FIGHT ROLLING SIPHON (sleek <=24 visual streaks, keeps arena clean & lag-free!)
 func trigger_rolling_siphon(target_world_pos: Vector2, fraction: float = 0.80) -> int:
 	siphon_target = target_world_pos
 	var want: int = int(ceilf(float(settled_grain_count) * clampf(fraction, 0.1, 1.0)))
 	var launched: int = 0
 	if want > 0:
 		launched = _launch_settled_batch(want, 1)
-	# Also siphon older airborne grains to keep pool breezy
 	var air_take: int = 0
 	for i: int in range(MAX_PARTICLES):
-		if p_active[i] == 1 and p_homing[i] == 0 and p_age[i] > 0.22:
+		if p_active[i] == 1 and p_homing[i] == 0 and p_age[i] > 0.18:
 			p_homing[i] = 1
 			p_age[i] = 0.0
 			air_take += 1
-			if air_take >= 55:
+			if air_take >= 24:
 				break
 	return launched + air_take
 
@@ -343,7 +342,7 @@ func step_simulation(dt: float) -> void:
 func _step_particles_unified(dt: float) -> void:
 	if active_grain_count == 0:
 		return
-	var gravity: float = 560.0
+	var gravity: float = 1180.0 # Heavy grounded iron sand — drops straight to the floor!
 	var count_alive: int = 0
 	var arrived: int = 0
 
@@ -357,16 +356,14 @@ func _step_particles_unified(dt: float) -> void:
 			var py: float = p_y[i]
 			var to_t: Vector2 = siphon_target - Vector2(px, py)
 			var dist: float = to_t.length()
-			if dist < 16.0 or p_age[i] > 1.05:
+			if dist < 20.0 or p_age[i] > 0.42:
 				p_active[i] = 0
 				p_homing[i] = 0
 				arrived += 1
 				continue
 			var dir: Vector2 = to_t / maxf(1.0, dist)
-			var swirl: Vector2 = Vector2(-dir.y, dir.x) * (105.0 * clampf(dist / 220.0, 0.0, 1.0))
-			var spd_boost: float = 1200.0 + p_age[i] * 2400.0
-			var vx_h: float = lerpf(p_vx[i], dir.x * 480.0 + swirl.x, clampf(dt * 9.5, 0.0, 1.0)) + dir.x * spd_boost * dt * 0.24
-			var vy_h: float = lerpf(p_vy[i], dir.y * 480.0 + swirl.y, clampf(dt * 9.5, 0.0, 1.0)) + dir.y * spd_boost * dt * 0.24
+			var vx_h: float = lerpf(p_vx[i], dir.x * 760.0, clampf(dt * 14.0, 0.0, 1.0))
+			var vy_h: float = lerpf(p_vy[i], dir.y * 760.0, clampf(dt * 14.0, 0.0, 1.0))
 			p_x[i] = clampf(px + vx_h * dt, 0.0, WORLD_W - 1.0)
 			p_y[i] = clampf(py + vy_h * dt, 0.0, WORLD_H - 1.0)
 			p_vx[i] = vx_h
@@ -374,11 +371,11 @@ func _step_particles_unified(dt: float) -> void:
 			count_alive += 1
 			continue
 
-		if p_age[i] > 3.6:
+		if p_age[i] > 1.8:
 			p_active[i] = 0
 			continue
-		var vx: float = p_vx[i] * 0.99
-		var vy: float = minf(340.0, p_vy[i] + gravity * dt)
+		var vx: float = p_vx[i] * 0.96
+		var vy: float = minf(480.0, p_vy[i] + gravity * dt)
 		var nx: float = p_x[i] + vx * dt
 		var ny: float = p_y[i] + vy * dt
 
