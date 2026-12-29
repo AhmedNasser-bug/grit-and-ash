@@ -3,19 +3,21 @@ extends Node2D
 
 signal siphon_grain_arrived(count: int)
 
-const GRID_W: int = 240
-const GRID_H: int = 135
-const CELL_SCALE: float = 2.0
+# Lightweight mobile-smooth grid: 160x90 at 3x scale = 480x270 (2.25x fewer pixels!)
+const GRID_W: int = 160
+const GRID_H: int = 90
+const CELL_SCALE: float = 3.0
 const WORLD_W: float = 480.0
 const WORLD_H: float = 270.0
-const FLOOR_Y: float = 232.0
-const GRID_FLOOR_Y: int = 116
+const FLOOR_Y: float = 236.0
+const GRID_FLOOR_Y: int = 79
 const LEFT_WALL_X: float = 24.0
 const RIGHT_WALL_X: float = 456.0
-const GRID_LEFT_X: int = 12
-const GRID_RIGHT_X: int = 228
+const GRID_LEFT_X: int = 8
+const GRID_RIGHT_X: int = 152
 
-const MAX_PARTICLES: int = 2400
+const MAX_PARTICLES: int = 450
+const MAX_SETTLED_CELLS: int = 220
 
 enum Mat {
 	EMPTY = 0,
@@ -35,8 +37,9 @@ var img: Image
 var tex: ImageTexture
 var sprite: Sprite2D
 
-# SoA airborne ballistic particle pool
+# SoA airborne ballistic + concurrent homing siphon pool
 var p_active: PackedByteArray = PackedByteArray()
+var p_homing: PackedByteArray = PackedByteArray() # 0 = normal falling grain, 1 = flying to wallet!
 var p_x: PackedFloat32Array = PackedFloat32Array()
 var p_y: PackedFloat32Array = PackedFloat32Array()
 var p_vx: PackedFloat32Array = PackedFloat32Array()
@@ -52,12 +55,11 @@ var active_grain_count: int = 0
 var settled_grain_count: int = 0
 var cycle_material: int = Mat.RUST_SAND
 
-# Siphon sequence state
+# Siphon target (used both by rolling 2-3 hit siphon and end-of-run drain)
 var siphoning: bool = false
-var siphon_target: Vector2 = Vector2(420.0, 22.0)
+var siphon_target: Vector2 = Vector2(442.0, 13.0)
 var siphon_elapsed: float = 0.0
 var siphon_launch_timer: float = 0.0
-var siphon_pending_value: float = 0.0
 
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var _dirty_image: bool = true
@@ -71,6 +73,7 @@ func _ready() -> void:
 	pixel_buf.resize(total_cells * 4)
 
 	p_active.resize(MAX_PARTICLES)
+	p_homing.resize(MAX_PARTICLES)
 	p_x.resize(MAX_PARTICLES)
 	p_y.resize(MAX_PARTICLES)
 	p_vx.resize(MAX_PARTICLES)
@@ -95,7 +98,7 @@ func set_cycle_material(cycle_num: int) -> void:
 		cycle_material = Mat.RUST_SAND
 	elif cycle_num == 2:
 		cycle_material = Mat.MOLTEN_SAND
-	elif cycle_num >= 3:
+	else:
 		cycle_material = Mat.STAR_SAND
 
 func get_default_sand_mat() -> int:
@@ -107,25 +110,24 @@ func clear_world() -> void:
 	grid_timer.fill(0)
 	pixel_buf.fill(0)
 	p_active.fill(0)
+	p_homing.fill(0)
 	min_active_y = GRID_FLOOR_Y
 	active_grain_count = 0
 	settled_grain_count = 0
 	siphoning = false
 	siphon_elapsed = 0.0
 	siphon_launch_timer = 0.0
-	siphon_pending_value = 0.0
 	_dirty_image = true
 	_flush_image()
 
 func seed_ambient_dunes() -> void:
-	# Light initial drifts along the arena edges so the floor feels tactile from frame 1
-	for i: int in range(60):
-		var wx: float = _rng.randf_range(34.0, 125.0)
-		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 12.0)
+	for i: int in range(18):
+		var wx: float = _rng.randf_range(34.0, 120.0)
+		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 8.0)
 		_place_settled_world(wx, wy, cycle_material)
-	for i: int in range(70):
-		var wx: float = _rng.randf_range(340.0, 446.0)
-		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 14.0)
+	for i: int in range(20):
+		var wx: float = _rng.randf_range(350.0, 446.0)
+		var wy: float = FLOOR_Y - _rng.randf_range(1.0, 9.0)
 		_place_settled_world(wx, wy, cycle_material)
 	_dirty_image = true
 
@@ -143,23 +145,25 @@ func _place_settled_world(wx: float, wy: float, mat: int) -> void:
 
 func _init_timer_for_mat(mat: int) -> int:
 	if mat == Mat.PYRE_SAND:
-		return _rng.randi_range(135, 220)
+		return _rng.randi_range(100, 165)
 	if mat == Mat.CRYO_SAND:
-		return _rng.randi_range(180, 255)
+		return _rng.randi_range(135, 200)
 	return 0
 
 func spawn_sand_burst(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float, mat: int = -1, spread_rad: float = 0.72) -> void:
 	var use_mat: int = mat if mat >= 1 else cycle_material
+	var capped: int = mini(count, 96) # keep bursts punchy & lag-free on phones
 	var base_angle: float = dir.angle() if dir.length_squared() > 0.001 else -PI * 0.5
-	for i: int in range(count):
+	for i: int in range(capped):
 		var slot: int = p_cursor
 		p_cursor = (p_cursor + 1) % MAX_PARTICLES
 		if p_active[slot] == 0:
 			active_grain_count += 1
 		p_active[slot] = 1
+		p_homing[slot] = 0
 		var ang: float = base_angle + _rng.randf_range(-spread_rad, spread_rad)
 		var spd: float = _rng.randf_range(speed_min, speed_max)
-		p_x[slot] = clampf(world_pos.x + _rng.randf_range(-5.0, 5.0), LEFT_WALL_X + 2.0, RIGHT_WALL_X - 2.0)
+		p_x[slot] = clampf(world_pos.x + _rng.randf_range(-6.0, 6.0), LEFT_WALL_X + 2.0, RIGHT_WALL_X - 2.0)
 		p_y[slot] = clampf(world_pos.y + _rng.randf_range(-6.0, 6.0), 4.0, FLOOR_Y - 2.0)
 		p_vx[slot] = cos(ang) * spd
 		p_vy[slot] = sin(ang) * spd - _rng.randf_range(18.0, 72.0)
@@ -170,9 +174,9 @@ func spawn_sand_burst(world_pos: Vector2, count: int, dir: Vector2, speed_min: f
 func disturb_floor(world_x: float, radius_px: float, upward_impulse: float, spread_vx: float, convert_mat: int = -1) -> int:
 	var gx_min: int = maxi(GRID_LEFT_X, int((world_x - radius_px) / CELL_SCALE))
 	var gx_max: int = mini(GRID_RIGHT_X - 1, int((world_x + radius_px) / CELL_SCALE))
-	var gy_min: int = maxi(min_active_y, GRID_FLOOR_Y - 28)
+	var gy_min: int = maxi(min_active_y, GRID_FLOOR_Y - 16)
 	var kicked: int = 0
-	var max_kick: int = 110
+	var max_kick: int = 44
 	for gy: int in range(gy_min, GRID_FLOOR_Y):
 		var row_off: int = gy * GRID_W
 		for gx: int in range(gx_min, gx_max + 1):
@@ -182,7 +186,7 @@ func disturb_floor(world_x: float, radius_px: float, upward_impulse: float, spre
 			var m: int = grid_mat[idx]
 			if m == Mat.EMPTY:
 				continue
-			if _rng.randf() > 0.58:
+			if _rng.randf() > 0.55:
 				continue
 			var wx: float = (float(gx) + 0.5) * CELL_SCALE
 			var wy: float = (float(gy) + 0.5) * CELL_SCALE
@@ -197,10 +201,11 @@ func disturb_floor(world_x: float, radius_px: float, upward_impulse: float, spre
 			if p_active[slot] == 0:
 				active_grain_count += 1
 			p_active[slot] = 1
+			p_homing[slot] = 0
 			p_x[slot] = wx
 			p_y[slot] = wy - 1.0
-			p_vx[slot] = dir_sign * _rng.randf_range(0.25, 1.0) * spread_vx + _rng.randf_range(-20.0, 20.0)
-			p_vy[slot] = -upward_impulse * _rng.randf_range(0.55, 1.18) * (1.0 - dist_frac * 0.45)
+			p_vx[slot] = dir_sign * _rng.randf_range(0.25, 1.0) * spread_vx + _rng.randf_range(-18.0, 18.0)
+			p_vy[slot] = -upward_impulse * _rng.randf_range(0.55, 1.15) * (1.0 - dist_frac * 0.4)
 			p_mat[slot] = use_mat
 			p_shade[slot] = grid_shade[idx]
 			p_age[slot] = 0.0
@@ -218,7 +223,7 @@ func freeze_area(world_x: float, radius_px: float) -> int:
 func _convert_area(world_x: float, radius_px: float, new_mat: int) -> int:
 	var gx_min: int = maxi(GRID_LEFT_X, int((world_x - radius_px) / CELL_SCALE))
 	var gx_max: int = mini(GRID_RIGHT_X - 1, int((world_x + radius_px) / CELL_SCALE))
-	var gy_min: int = maxi(min_active_y, GRID_FLOOR_Y - 28)
+	var gy_min: int = maxi(min_active_y, GRID_FLOOR_Y - 16)
 	var changed: int = 0
 	for gy: int in range(gy_min, GRID_FLOOR_Y):
 		var row_off: int = gy * GRID_W
@@ -236,7 +241,7 @@ func _convert_area(world_x: float, radius_px: float, new_mat: int) -> int:
 func sample_hazard_at(world_x: float, half_width_px: float) -> Dictionary:
 	var gx_min: int = maxi(GRID_LEFT_X, int((world_x - half_width_px) / CELL_SCALE))
 	var gx_max: int = mini(GRID_RIGHT_X - 1, int((world_x + half_width_px) / CELL_SCALE))
-	var gy_min: int = maxi(min_active_y, GRID_FLOOR_Y - 14)
+	var gy_min: int = maxi(min_active_y, GRID_FLOOR_Y - 10)
 	var pyre_count: int = 0
 	var cryo_count: int = 0
 	for gy: int in range(gy_min, GRID_FLOOR_Y):
@@ -252,16 +257,40 @@ func sample_hazard_at(world_x: float, half_width_px: float) -> Dictionary:
 		"cryo_count": cryo_count,
 	}
 
+# MID-FIGHT ROLLING SIPHON (keeps sand accumulation lag-free + constant dopamine!)
+func trigger_rolling_siphon(target_world_pos: Vector2, fraction: float = 0.80) -> int:
+	siphon_target = target_world_pos
+	var want: int = int(ceilf(float(settled_grain_count) * clampf(fraction, 0.1, 1.0)))
+	var launched: int = 0
+	if want > 0:
+		launched = _launch_settled_batch(want, 1)
+	# Also siphon older airborne grains to keep pool breezy
+	var air_take: int = 0
+	for i: int in range(MAX_PARTICLES):
+		if p_active[i] == 1 and p_homing[i] == 0 and p_age[i] > 0.22:
+			p_homing[i] = 1
+			p_age[i] = 0.0
+			air_take += 1
+			if air_take >= 55:
+				break
+	return launched + air_take
+
+# END-OF-RUN FULL DRAIN
 func start_siphon(target_world_pos: Vector2) -> void:
 	siphoning = true
 	siphon_target = target_world_pos
 	siphon_elapsed = 0.0
 	siphon_launch_timer = 0.0
-	_launch_settled_batch(260)
+	for i: int in range(MAX_PARTICLES):
+		if p_active[i] == 1:
+			p_homing[i] = 1
+			p_age[i] = 0.0
+	_launch_settled_batch(260, 1)
 
-func _launch_settled_batch(max_count: int) -> int:
+func _launch_settled_batch(max_count: int, as_homing: int) -> int:
 	var launched: int = 0
-	for gy: int in range(GRID_FLOOR_Y - 1, min_active_y - 1, -1):
+	# Pull from upper/outer grains first so a thin elemental carpet survives on floor
+	for gy: int in range(min_active_y, GRID_FLOOR_Y):
 		var row_off: int = gy * GRID_W
 		for gx: int in range(GRID_LEFT_X, GRID_RIGHT_X):
 			var idx: int = row_off + gx
@@ -276,10 +305,11 @@ func _launch_settled_batch(max_count: int) -> int:
 			if p_active[slot] == 0:
 				active_grain_count += 1
 			p_active[slot] = 1
+			p_homing[slot] = as_homing
 			p_x[slot] = (float(gx) + 0.5) * CELL_SCALE
 			p_y[slot] = (float(gy) + 0.5) * CELL_SCALE
-			p_vx[slot] = _rng.randf_range(-90.0, 90.0)
-			p_vy[slot] = _rng.randf_range(-190.0, -70.0)
+			p_vx[slot] = _rng.randf_range(-70.0, 70.0)
+			p_vy[slot] = _rng.randf_range(-175.0, -70.0)
 			p_mat[slot] = m
 			p_shade[slot] = grid_shade[idx]
 			p_age[slot] = 0.0
@@ -298,29 +328,56 @@ func step_simulation(dt: float) -> void:
 		siphon_launch_timer += dt
 		if siphon_launch_timer >= 0.04 and settled_grain_count > 0:
 			siphon_launch_timer = 0.0
-			_launch_settled_batch(320)
-		_step_siphon_particles(dt)
-	else:
-		_step_ballistic_particles(dt)
+			_launch_settled_batch(260, 1)
+	_step_particles_unified(dt)
+	if not siphoning:
+		# Hard cap safeguard: if floor gets crowded, auto-sweep oldest layer to wallet
+		if settled_grain_count > MAX_SETTLED_CELLS:
+			trigger_rolling_siphon(siphon_target, 0.72)
 		if tick_count % 2 == 0:
 			_step_cellular_automata()
 
 	if _dirty_image or (tick_count % 2 == 0 and (active_grain_count > 0 or settled_grain_count > 0)):
 		_flush_image()
 
-func _step_ballistic_particles(dt: float) -> void:
+func _step_particles_unified(dt: float) -> void:
 	if active_grain_count == 0:
 		return
-	var gravity: float = 540.0
+	var gravity: float = 560.0
 	var count_alive: int = 0
+	var arrived: int = 0
+
 	for i: int in range(MAX_PARTICLES):
 		if p_active[i] == 0:
 			continue
 		p_age[i] += dt
-		if p_age[i] > 5.0:
+
+		if p_homing[i] == 1:
+			var px: float = p_x[i]
+			var py: float = p_y[i]
+			var to_t: Vector2 = siphon_target - Vector2(px, py)
+			var dist: float = to_t.length()
+			if dist < 16.0 or p_age[i] > 1.05:
+				p_active[i] = 0
+				p_homing[i] = 0
+				arrived += 1
+				continue
+			var dir: Vector2 = to_t / maxf(1.0, dist)
+			var swirl: Vector2 = Vector2(-dir.y, dir.x) * (105.0 * clampf(dist / 220.0, 0.0, 1.0))
+			var spd_boost: float = 1200.0 + p_age[i] * 2400.0
+			var vx_h: float = lerpf(p_vx[i], dir.x * 480.0 + swirl.x, clampf(dt * 9.5, 0.0, 1.0)) + dir.x * spd_boost * dt * 0.24
+			var vy_h: float = lerpf(p_vy[i], dir.y * 480.0 + swirl.y, clampf(dt * 9.5, 0.0, 1.0)) + dir.y * spd_boost * dt * 0.24
+			p_x[i] = clampf(px + vx_h * dt, 0.0, WORLD_W - 1.0)
+			p_y[i] = clampf(py + vy_h * dt, 0.0, WORLD_H - 1.0)
+			p_vx[i] = vx_h
+			p_vy[i] = vy_h
+			count_alive += 1
+			continue
+
+		if p_age[i] > 3.6:
 			p_active[i] = 0
 			continue
-		var vx: float = p_vx[i] * 0.992
+		var vx: float = p_vx[i] * 0.99
 		var vy: float = minf(340.0, p_vy[i] + gravity * dt)
 		var nx: float = p_x[i] + vx * dt
 		var ny: float = p_y[i] + vy * dt
@@ -335,8 +392,8 @@ func _step_ballistic_particles(dt: float) -> void:
 		var settle: bool = false
 		if ny >= FLOOR_Y - 1.0:
 			ny = FLOOR_Y - 1.0
-			if absf(vy) > 155.0 and _rng.randf() < 0.28:
-				vy = -vy * 0.30
+			if absf(vy) > 165.0 and _rng.randf() < 0.25:
+				vy = -vy * 0.28
 				vx *= 0.65
 			else:
 				settle = true
@@ -352,7 +409,7 @@ func _step_ballistic_particles(dt: float) -> void:
 			var sgx: int = clampi(int(nx / CELL_SCALE), GRID_LEFT_X, GRID_RIGHT_X - 1)
 			var sgy: int = clampi(int(ny / CELL_SCALE), 1, GRID_FLOOR_Y - 1)
 			var placed: bool = false
-			for up: int in range(0, 5):
+			for up: int in range(0, 4):
 				var ty: int = sgy - up
 				if ty < 1:
 					break
@@ -366,46 +423,17 @@ func _step_ballistic_particles(dt: float) -> void:
 						min_active_y = ty
 					placed = true
 					break
+			p_active[i] = 0
 			if placed:
-				p_active[i] = 0
 				_dirty_image = true
-				continue
-			else:
-				p_active[i] = 0
-				continue
+			continue
 
 		p_x[i] = nx
 		p_y[i] = ny
 		p_vx[i] = vx
 		p_vy[i] = vy
 		count_alive += 1
-	active_grain_count = count_alive
 
-func _step_siphon_particles(dt: float) -> void:
-	var arrived: int = 0
-	var count_alive: int = 0
-	var pull_strength: float = 1150.0 + siphon_elapsed * 2200.0
-	for i: int in range(MAX_PARTICLES):
-		if p_active[i] == 0:
-			continue
-		var px: float = p_x[i]
-		var py: float = p_y[i]
-		var to_t: Vector2 = siphon_target - Vector2(px, py)
-		var dist: float = to_t.length()
-		if dist < 14.0 or siphon_elapsed > 1.35:
-			p_active[i] = 0
-			arrived += 1
-			continue
-		var dir: Vector2 = to_t / maxf(1.0, dist)
-		var swirl: Vector2 = Vector2(-dir.y, dir.x) * (120.0 * clampf(dist / 240.0, 0.0, 1.0))
-		var vx: float = lerpf(p_vx[i], (dir.x * 460.0 + swirl.x), clampf(dt * 8.5, 0.0, 1.0)) + dir.x * pull_strength * dt * 0.25
-		var vy: float = lerpf(p_vy[i], (dir.y * 460.0 + swirl.y), clampf(dt * 8.5, 0.0, 1.0)) + dir.y * pull_strength * dt * 0.25
-		p_x[i] = clampf(px + vx * dt, 0.0, WORLD_W - 1.0)
-		p_y[i] = clampf(py + vy * dt, 0.0, WORLD_H - 1.0)
-		p_vx[i] = vx
-		p_vy[i] = vy
-		p_age[i] += dt
-		count_alive += 1
 	active_grain_count = count_alive
 	if arrived > 0:
 		siphon_grain_arrived.emit(arrived)
@@ -431,7 +459,6 @@ func _step_cellular_automata() -> void:
 			if y < new_min_y:
 				new_min_y = y
 
-			# Elemental decay & spread
 			if m == Mat.PYRE_SAND:
 				var t: int = grid_timer[idx]
 				if t > 0:
@@ -441,9 +468,8 @@ func _step_cellular_automata() -> void:
 						grid_mat[idx] = cycle_material
 						m = cycle_material
 						changed = true
-					elif _rng.randf() < 0.015:
-						# Slowly ignite neighbor sand
-						var nx_s: int = x + (_rng.randi_range(-1, 1))
+					elif _rng.randf() < 0.018:
+						var nx_s: int = x + _rng.randi_range(-1, 1)
 						if nx_s >= GRID_LEFT_X and nx_s < GRID_RIGHT_X:
 							var nidx: int = row_off + nx_s
 							var nm: int = grid_mat[nidx]
@@ -464,8 +490,7 @@ func _step_cellular_automata() -> void:
 			if not can_fall:
 				continue
 
-			# Cryo crystal grains stick at steeper angles
-			var slide_chance: float = 0.22 if m == Mat.CRYO_SAND else 0.94
+			var slide_chance: float = 0.25 if m == Mat.CRYO_SAND else 0.94
 			var below_idx: int = below_off + x
 			if grid_mat[below_idx] == Mat.EMPTY:
 				grid_mat[below_idx] = m
@@ -504,78 +529,21 @@ func _step_cellular_automata() -> void:
 	if changed:
 		_dirty_image = true
 
-func _get_material_rgba(mat: int, shade: int, shimmer: int) -> PackedByteArray:
+func _write_pixel(idx: int, mat: int, shade: int, shimmer: int, is_homing: bool = false) -> void:
 	var sf: float = float(shade) / 255.0
 	var r: int = 0
 	var g: int = 0
 	var b: int = 0
-	var a: int = 255
-	match mat:
-		Mat.RUST_SAND:
-			# Rich oxidized red-iron filings with warm specular specks
-			r = int(lerpf(142.0, 224.0, sf))
-			g = int(lerpf(56.0, 108.0, sf))
-			b = int(lerpf(36.0, 62.0, sf))
-			if shade > 235:
-				r = 250
-				g = 178
-				b = 112
-		Mat.PYRE_SAND:
-			var flicker: int = (shimmer + shade) & 31
-			if flicker > 22:
-				r = 255
-				g = 232
-				b = 110
-			elif flicker > 11:
-				r = 255
-				g = 132
-				b = 34
-			else:
-				r = 212
-				g = 58
-				b = 20
-		Mat.CRYO_SAND:
-			var glint: int = (shimmer + shade) & 31
-			if glint > 24:
-				r = 224
-				g = 252
-				b = 255
-			else:
-				r = int(lerpf(58.0, 132.0, sf))
-				g = int(lerpf(188.0, 238.0, sf))
-				b = int(lerpf(225.0, 255.0, sf))
-		Mat.MOLTEN_SAND:
-			# Cycle II Tempered Slag
-			r = int(lerpf(168.0, 245.0, sf))
-			g = int(lerpf(98.0, 165.0, sf))
-			b = int(lerpf(32.0, 74.0, sf))
-		Mat.STAR_SAND:
-			# Cycle III+ Star-Iron Grit
-			var star_f: float = float((shimmer + shade) & 63) / 63.0
-			r = int(lerpf(170.0, 255.0, star_f))
-			g = int(lerpf(135.0, 220.0, sf))
-			b = int(lerpf(210.0, 255.0, 1.0 - star_f * 0.5))
-		_:
-			a = 0
-	var rgba: PackedByteArray = PackedByteArray()
-	rgba.resize(4)
-	rgba[0] = clampi(r, 0, 255)
-	rgba[1] = clampi(g, 0, 255)
-	rgba[2] = clampi(b, 0, 255)
-	rgba[3] = a
-	return rgba
-
-func _write_pixel(idx: int, mat: int, shade: int, shimmer: int) -> void:
-	var sf: float = float(shade) / 255.0
-	var r: int = 0
-	var g: int = 0
-	var b: int = 0
+	if is_homing:
+		r = 255; g = 216; b = 104
+		pixel_buf[idx] = r; pixel_buf[idx + 1] = g; pixel_buf[idx + 2] = b; pixel_buf[idx + 3] = 255
+		return
 	match mat:
 		Mat.RUST_SAND:
 			if shade > 234:
 				r = 250; g = 182; b = 112
 			else:
-				r = int(140.0 + 84.0 * sf)
+				r = int(144.0 + 82.0 * sf)
 				g = int(52.0 + 54.0 * sf)
 				b = int(34.0 + 28.0 * sf)
 		Mat.PYRE_SAND:
@@ -604,20 +572,13 @@ func _write_pixel(idx: int, mat: int, shade: int, shimmer: int) -> void:
 			g = int(138.0 + 85.0 * sf)
 			b = int(206.0 + 49.0 * (1.0 - st * 0.4))
 		_:
-			pixel_buf[idx] = 0
-			pixel_buf[idx + 1] = 0
-			pixel_buf[idx + 2] = 0
-			pixel_buf[idx + 3] = 0
+			pixel_buf[idx] = 0; pixel_buf[idx + 1] = 0; pixel_buf[idx + 2] = 0; pixel_buf[idx + 3] = 0
 			return
-	pixel_buf[idx] = r
-	pixel_buf[idx + 1] = g
-	pixel_buf[idx + 2] = b
-	pixel_buf[idx + 3] = 255
+	pixel_buf[idx] = r; pixel_buf[idx + 1] = g; pixel_buf[idx + 2] = b; pixel_buf[idx + 3] = 255
 
 func _flush_image() -> void:
 	pixel_buf.fill(0)
 	var shimmer: int = tick_count >> 1
-	# Settled cells
 	for gy: int in range(min_active_y, GRID_FLOOR_Y):
 		var row_off: int = gy * GRID_W
 		for gx: int in range(GRID_LEFT_X, GRID_RIGHT_X):
@@ -626,15 +587,13 @@ func _flush_image() -> void:
 			if m != Mat.EMPTY:
 				_write_pixel(cell_idx * 4, m, grid_shade[cell_idx], shimmer)
 
-	# Airborne ballistic grains overlaid
 	if active_grain_count > 0:
 		for i: int in range(MAX_PARTICLES):
 			if p_active[i] == 0:
 				continue
 			var gx: int = clampi(int(p_x[i] / CELL_SCALE), 0, GRID_W - 1)
 			var gy: int = clampi(int(p_y[i] / CELL_SCALE), 0, GRID_H - 1)
-			var p_idx: int = (gy * GRID_W + gx) * 4
-			_write_pixel(p_idx, p_mat[i], p_shade[i], shimmer + i)
+			_write_pixel((gy * GRID_W + gx) * 4, p_mat[i], p_shade[i], shimmer + i, p_homing[i] == 1)
 
 	img.set_data(GRID_W, GRID_H, false, Image.FORMAT_RGBA8, pixel_buf)
 	tex.update(img)

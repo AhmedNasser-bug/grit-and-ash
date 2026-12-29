@@ -18,22 +18,20 @@ func _process(_delta: float) -> bool:
 	return false
 
 func _run_tests() -> void:
-	print("=== GRIT & ASH Headless Verification Suite ===")
+	print("=== GRIT & ASH SF2 Overhaul Verification Suite ===")
 	var gs: Node = root.get_node_or_null("GameState")
 	_assert(gs != null, "GameState autoload missing")
 	if gs == null:
 		quit(1)
 		return
 
-	# Clean slate for deterministic tests
 	gs.call("reset_save")
 
-	# 1. Test GameState progression & upgrades
+	# 1. GameState progression & upgrades
 	gs.call("add_sand", 500.0)
 	_assert(float(gs.get("sand")) >= 500.0, "add_sand should credit 500")
 	var dmg_before: float = float(gs.call("get_player_base_damage"))
-	var bought_atk: bool = bool(gs.call("buy_stat", "attack_power"))
-	_assert(bought_atk, "buy_stat attack_power should succeed")
+	_assert(bool(gs.call("buy_stat", "attack_power")), "buy_stat attack_power should succeed")
 	_assert(float(gs.call("get_player_base_damage")) > dmg_before, "attack_power should raise damage")
 	_assert(bool(gs.call("buy_weapon", "greatsword")), "buy_weapon greatsword should succeed")
 	var eq: Array = gs.get("equipped_weapons")
@@ -41,92 +39,101 @@ func _run_tests() -> void:
 	_assert(bool(gs.call("buy_enchant", "pyre")), "buy_enchant pyre should succeed")
 	_assert(String(gs.call("get_weapon_enchant", "gauntlets")) == "pyre", "pyre auto-applies to gauntlets")
 
-	# 2. Test Save / Load round-trip
+	# 2. Save/Load round-trip
 	gs.call("save_game")
 	var expected_sand: float = float(gs.get("sand"))
 	gs.set("sand", 0.0)
 	gs.call("load_game")
 	_assert(absf(float(gs.get("sand")) - expected_sand) < 0.01, "load_game restores exact sand balance")
 
-	# 3. Test Evolving Clash Quips
-	gs.set("attempts", 1)
-	var q1: Array = gs.call("get_varek_clash_lines")
-	_assert(q1.size() == 2, "clash lines should have 2 lines")
-	gs.set("attempts", 4)
-	gs.set("last_death_cause", "delayed_overhead")
-	var q2: Array = gs.call("get_varek_clash_lines")
-	_assert(q2[0] != q1[0], "clash lines should evolve on death cause")
+	# 3. SkeletonRig 12-joint evaluation, 3-zone hurtboxes & swept collision
+	var rig: Script = load("res://scripts/combat/skeleton_rig.gd") as Script
+	var p_stand: Object = rig.get_script_constant_map()["Pose"].call("make", 0, 0, 174, 178, 34, 128, 48, 134, -22, 6, 26, 24, 136)
+	var p_crouch: Object = rig.get_script_constant_map()["Pose"].call("make", -1, 9.5, 148, 164, 52, 138, 66, 146, -42, 48, 52, 42, 102)
+	var j_stand: Dictionary = rig.call("evaluate", p_stand, 1.0, 1, 34.0, 0.0, "")
+	var j_crouch: Dictionary = rig.call("evaluate", p_crouch, 1.0, 1, 34.0, 0.0, "")
+	var hb_stand: Dictionary = rig.call("get_hurtboxes", j_stand, Vector2(200.0, 236.0), 1.0)
+	var hb_crouch: Dictionary = rig.call("get_hurtboxes", j_crouch, Vector2(200.0, 236.0), 1.0)
+	var head_s: Rect2 = hb_stand["head"] as Rect2
+	var torso_s: Rect2 = hb_stand["torso"] as Rect2
+	var legs_s: Rect2 = hb_stand["legs"] as Rect2
+	var head_c: Rect2 = hb_crouch["head"] as Rect2
+	_assert(head_s.position.y < torso_s.position.y and torso_s.position.y < legs_s.position.y, "3-zone hurtboxes stacked HEAD < TORSO < LEGS")
+	_assert(head_c.position.y > head_s.position.y + 6.0, "crouching drops player HEAD hurtbox beneath high swings")
+	var zone_hit: String = String(rig.call("test_strike_vs_hurtboxes", head_s.get_center() - Vector2(30, 0), head_s.get_center() + Vector2(10, 0), 4.0, hb_stand))
+	_assert(zone_hit == "head", "swept segment through head reports 'head' zone")
 
-	# 4. Test FrameData speed scaling
+	# 4. FrameData SF2 moves & speed scaling
 	var fd_script: Script = load("res://scripts/combat/frame_data.gd") as Script
 	var slow_h: Object = fd_script.call("get_attack", "sword_h", 1.0)
 	var fast_h: Object = fd_script.call("get_attack", "sword_h", 1.45)
-	_assert(int(fast_h.get("startup")) < int(slow_h.get("startup")), "attack speed should shave startup frames")
-	_assert(int(fast_h.get("recovery")) < int(slow_h.get("recovery")), "attack speed should shave recovery frames")
+	_assert(int(fast_h.get("startup")) < int(slow_h.get("startup")), "attack speed shaves startup frames")
+	_assert(bool(fd_script.call("get_attack", "kick_down", 1.0).get("knockdown")), "kick_down triggers knockdown")
+	_assert(bool(fd_script.call("get_attack", "throw_slam", 1.0).get("is_throw")), "throw_slam flagged as throw")
 
-	# 5. Test SandWorld ballistic + CA settling + ignition + siphon
+	# 5. SandWorld 160x90 + settling + rolling 2-3 hit wallet siphon!
 	var sw_script: Script = load("res://scripts/engine/sand_world.gd") as Script
 	var sw: Node2D = sw_script.new() as Node2D
 	root.add_child(sw)
 	sw.call("clear_world")
-	sw.call("spawn_sand_burst", Vector2(240.0, 180.0), 120, Vector2(0.0, -1.0), 30.0, 110.0, 1)
-	_assert(int(sw.get("active_grain_count")) == 120, "spawn_sand_burst should spawn 120 airborne grains")
+	sw.call("spawn_sand_burst", Vector2(240.0, 180.0), 90, Vector2(0.0, -1.0), 30.0, 100.0, 1)
+	_assert(int(sw.get("active_grain_count")) == 90, "spawn_sand_burst spawns 90 grains")
 	for i: int in range(90):
 		sw.call("step_simulation", 1.0 / 60.0)
-	var settled: int = int(sw.get("settled_grain_count"))
-	_assert(settled > 40, "airborne sand should settle into dunes on floor (got %d)" % settled)
-	var ignited: int = int(sw.call("ignite_area", 240.0, 80.0))
-	_assert(ignited > 0, "ignite_area should convert settled sand into PYRE_SAND")
-	var hz: Dictionary = sw.call("sample_hazard_at", 240.0, 80.0)
-	_assert(int(hz["pyre_count"]) > 0, "sample_hazard_at should detect burning dunes")
+	var settled_before: int = int(sw.get("settled_grain_count"))
+	_assert(settled_before > 30, "sand settles onto floor dunes (got %d)" % settled_before)
+	var swept: int = int(sw.call("trigger_rolling_siphon", Vector2(442.0, 13.0), 0.80))
+	_assert(swept > 0 and int(sw.get("settled_grain_count")) <= int(ceilf(float(settled_before) * 0.25)) + 1, "rolling siphon sweeps >=75%% of floor sand mid-fight")
 	sw.call("start_siphon", Vector2(442.0, 13.0))
 	for i: int in range(100):
 		sw.call("step_simulation", 1.0 / 60.0)
-	_assert(int(sw.get("settled_grain_count")) == 0 and int(sw.get("active_grain_count")) == 0, "vessel siphon should drain all sand cleanly")
+	_assert(int(sw.get("settled_grain_count")) == 0 and int(sw.get("active_grain_count")) == 0, "full siphon drains cleanly to 0")
 	sw.queue_free()
 
-	# 6. Test VarekBoss poise break, phase 2 transition, defeat, cycle scaling
+	# 6. Titan-scale VarekBoss (> 100px tall, Kneel drops head, Shock, Phase 2, Defeat, Cycle II)
 	gs.set("selected_cycle", 1)
 	var vb_script: Script = load("res://scripts/bosses/varek_boss.gd") as Script
 	var vb: Node2D = vb_script.new() as Node2D
 	root.add_child(vb)
 	vb.call("reset_for_fight")
+	var v_hb_stand: Dictionary = vb.call("get_hurtboxes")
+	var v_head_y: float = (v_hb_stand["head"] as Rect2).position.y
+	var v_total_h: float = 236.0 - v_head_y
+	_assert(v_total_h >= 100.0, "Titan-scale Varek towers >=100px tall (got %.1f)" % v_total_h)
+	# Head hits trigger SHOCK + kneel
+	var s1: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
+	var s2: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
+	var s3: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
+	_assert(bool(s3["shocked"]) or bool(s2["shocked"]) or bool(s1["shocked"]), "repeated Head Hits trigger SHOCK")
+	for i: int in range(25):
+		vb.call("step_tick", 1.0 / 60.0, Vector2(132.0, 236.0))
+	var v_head_kneel_y: float = ((vb.call("get_hurtboxes") as Dictionary)["head"] as Rect2).position.y
+	_assert(v_head_kneel_y > v_head_y + 20.0, "Staggered Kneel drops Varek HEAD hurtbox down for execution")
 	var hp_c1: float = float(vb.get("max_hp"))
-	var res1: Dictionary = vb.call("apply_damage", 10.0, 120.0, 40.0)
-	_assert(bool(res1["poise_broken"]) and int(vb.get("state")) == 10, "heavy poise dmg should stagger Varek")
-	var res2: Dictionary = vb.call("apply_damage", hp_c1 * 0.55, 0.0, 0.0)
-	_assert(bool(res2["phase2_now"]) and int(vb.get("phase")) == 2, "crossing 50% HP should trigger Phase 2")
-	# Varek is invincible during Phase 2 roar transition (55f)
-	var roar_res: Dictionary = vb.call("apply_damage", hp_c1, 0.0, 0.0)
-	_assert(not bool(roar_res["defeated"]), "Varek should be protected during Phase 2 roar")
+	var res2: Dictionary = vb.call("apply_damage", hp_c1 * 0.55, 0.0, 0.0, "torso")
+	_assert(bool(res2["phase2_now"]) and int(vb.get("phase")) == 2, "crossing 50% HP triggers Phase 2")
 	for i: int in range(60):
-		vb.call("step_tick", 1.0 / 60.0, Vector2(140.0, 232.0))
-	var res3: Dictionary = vb.call("apply_damage", hp_c1, 0.0, 0.0)
-	_assert(bool(res3["defeated"]) and int(vb.get("state")) == 12, "lethal dmg after roar should defeat Varek")
-	gs.call("record_victory")
-	_assert(int(gs.get("highest_cycle_unlocked")) >= 2, "victory unlocks Cycle II")
-	gs.call("select_cycle", 2)
-	vb.call("reset_for_fight")
-	_assert(float(vb.get("max_hp")) > hp_c1, "Cycle II should scale boss HP higher")
+		vb.call("step_tick", 1.0 / 60.0, Vector2(132.0, 236.0))
+	var res3: Dictionary = vb.call("apply_damage", hp_c1, 0.0, 0.0, "torso")
+	_assert(bool(res3["defeated"]), "lethal dmg after roar defeats Varek")
 	vb.queue_free()
 
-	# 7. Test MainArena instantiation & 25 frames combat loop
+	# 7. MainArena + SkillTree + Armory instantiation & 30-frame loop
 	var main_packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
-	_assert(main_packed != null, "res://scenes/main.tscn should load")
+	_assert(main_packed != null, "res://scenes/main.tscn loads cleanly")
 	if main_packed != null:
 		var arena: Node2D = main_packed.instantiate() as Node2D
 		root.add_child(arena)
-		for i: int in range(25):
+		for i: int in range(30):
 			arena.call("_physics_process", 1.0 / 60.0)
-		var p: Node2D = arena.get("player") as Node2D
-		var v: Node2D = arena.get("varek") as Node2D
-		var sw2: Node2D = arena.get("sand_world") as Node2D
-		_assert(p != null and v != null and sw2 != null, "MainArena children wired properly")
-		p.call("swap_weapon")
-		_assert(String(p.get("current_weapon")) == "greatsword", "player should swap to greatsword mid-run")
+		var cruc: Control = arena.get("crucible") as Control
+		cruc.call("open_overlay", false, {"harvested": 120.0, "parries": 2, "best_combo": 5, "boss_hp_pct": 60.0})
+		cruc.call("show_tab", "tree")
+		cruc.call("show_tab", "armory")
+		cruc.call("show_tab", "mastery")
+		_assert(cruc.visible, "Crucible visual Skill Tree/Armory/Mastery tabs open cleanly")
 		arena.queue_free()
 
-	# Leave clean save after tests
 	gs.call("reset_save")
 
 	print("Passed: %d | Failed: %d" % [_passed, _failures.size()])

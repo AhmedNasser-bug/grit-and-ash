@@ -1,7 +1,7 @@
 class_name MainArena
 extends Node2D
 
-const FLOOR_Y: float = 232.0
+const FLOOR_Y: float = 236.0
 const ARENA_W: float = 480.0
 const ARENA_H: float = 270.0
 
@@ -21,6 +21,8 @@ enum Phase {
 
 var game_phase: Phase = Phase.FIGHT
 var hitstop_frames: int = 0
+var slowmo_timer: float = 0.0
+var slowmo_scale: float = 1.0
 var shake_trauma: float = 0.0
 var flash_color: Color = Color.WHITE
 var flash_alpha: float = 0.0
@@ -36,58 +38,54 @@ var run_is_victory: bool = false
 var siphon_wait_timer: float = 0.0
 var hazard_tick_counter: int = 0
 var siphon_sfx_cooldown: float = 0.0
+var hits_since_siphon: int = 0
 
-# Traveling molten ground waves (Phase 2 overhead / leap slam!)
 var molten_waves: Array[Dictionary] = []
-
-# Ambient background ash motes
 var ash_motes: Array[Dictionary] = []
 var _bg_time: float = 0.0
 
-# Optional screenshot preview capture mode (--capture-preview)
-var _capture_mode: bool = false
-var _capture_frame: int = 0
-var _capture_dir: String = ""
+# Demo / screenshot capture mode (--capture-sf2-demo=<dir>)
+var _demo_mode: bool = false
+var _demo_frame: int = 0
+var _demo_dir: String = ""
 
 func _ready() -> void:
-	for i: int in range(38):
+	for i: int in range(32):
 		ash_motes.append({
 			"pos": Vector2(randf_range(0.0, ARENA_W), randf_range(0.0, FLOOR_Y)),
 			"vel": Vector2(randf_range(-10.0, -3.0), randf_range(6.0, 22.0)),
-			"size": randf_range(1.0, 2.2),
-			"alpha": randf_range(0.16, 0.52),
+			"size": randf_range(1.0, 2.1),
+			"alpha": randf_range(0.16, 0.50),
 		})
 
-	# Signals
-	player.player_attack_hitbox.connect(_on_player_attack_hitbox)
+	player.player_strike_segment.connect(_on_player_strike_segment)
+	player.player_throw_attempt.connect(_on_player_throw_attempt)
 	player.player_sand_event.connect(_on_player_sand_event)
 	player.player_sfx.connect(_on_entity_sfx)
 	player.player_weapon_swapped.connect(_on_weapon_swapped)
 	player.player_died.connect(_on_player_died)
-	player.player_jumped.connect(_on_player_interaction_skip_clash)
+	player.player_interaction.connect(_on_player_interaction_skip_clash)
 
-	varek.boss_attack_hitbox.connect(_on_boss_attack_hitbox)
+	varek.boss_strike_segment.connect(_on_boss_strike_segment)
 	varek.boss_telegraph.connect(_on_boss_telegraph)
 	varek.boss_floor_slam.connect(_on_boss_floor_slam)
+	varek.boss_footstep.connect(_on_boss_footstep)
 	varek.boss_phase2_started.connect(_on_boss_phase2)
 	varek.boss_poise_broken.connect(_on_boss_poise_broken)
+	varek.boss_shocked.connect(_on_boss_shocked)
 	varek.boss_sand_shed.connect(_on_boss_sand_shed)
 	varek.boss_defeated.connect(_on_boss_defeated)
 
 	sand_world.siphon_grain_arrived.connect(_on_siphon_grain_arrived)
 	touch.action_triggered.connect(_on_touch_action)
+	touch.double_tap_dir.connect(_on_touch_double_tap)
 	hud.touch_toggle_requested.connect(_on_touch_toggle)
 	crucible.rematch_requested.connect(_on_rematch_requested)
 
-	# Check CLI args for preview capture
-	var user_args: PackedStringArray = OS.get_cmdline_user_args()
-	for arg: String in user_args:
-		if arg.begins_with("--capture-preview="):
-			_capture_mode = true
-			_capture_dir = arg.trim_prefix("--capture-preview=")
-		elif arg == "--capture-preview":
-			_capture_mode = true
-			_capture_dir = ProjectSettings.globalize_path("user://")
+	for arg: String in OS.get_cmdline_user_args():
+		if arg.begins_with("--capture-sf2-demo="):
+			_demo_mode = true
+			_demo_dir = arg.trim_prefix("--capture-sf2-demo=")
 
 	start_new_run()
 
@@ -96,6 +94,8 @@ func start_new_run() -> void:
 	GameState.save_game()
 	game_phase = Phase.FIGHT
 	hitstop_frames = 0
+	slowmo_timer = 0.0
+	slowmo_scale = 1.0
 	shake_trauma = 0.0
 	flash_alpha = 0.0
 	cam_zoom_target = 1.0
@@ -108,6 +108,7 @@ func start_new_run() -> void:
 	run_is_victory = false
 	siphon_wait_timer = 0.0
 	hazard_tick_counter = 0
+	hits_since_siphon = 0
 	molten_waves.clear()
 
 	sand_world.set_cycle_material(GameState.selected_cycle)
@@ -124,9 +125,13 @@ func start_new_run() -> void:
 	cam.position = Vector2(ARENA_W * 0.5, ARENA_H * 0.5)
 	cam.zoom = Vector2.ONE
 
-	hud.show_clash(GameState.get_varek_clash_lines(), 2.35)
+	hud.show_clash(GameState.get_varek_clash_lines(), 2.15)
 	_push_hud_state()
 	queue_redraw()
+
+func trigger_slowmo(duration: float, scale_val: float = 0.25) -> void:
+	slowmo_timer = maxf(slowmo_timer, duration)
+	slowmo_scale = minf(slowmo_scale, scale_val)
 
 func _on_rematch_requested() -> void:
 	start_new_run()
@@ -144,6 +149,13 @@ func _on_touch_action(action_name: String) -> void:
 	varek.skip_intro()
 	player.queue_buffered_action(action_name)
 
+func _on_touch_double_tap(dir_x: int) -> void:
+	if game_phase != Phase.FIGHT:
+		return
+	hud.skip_clash()
+	varek.skip_intro()
+	player.trigger_double_tap_dash(dir_x)
+
 func _on_player_interaction_skip_clash() -> void:
 	hud.skip_clash()
 	varek.skip_intro()
@@ -154,10 +166,15 @@ func _on_entity_sfx(sfx_name: String, volume_db: float, pitch_scale: float) -> v
 func _on_weapon_swapped(new_weapon_id: String, enchant_id: String) -> void:
 	var label: String = "GAUNTLETS" if new_weapon_id == "gauntlets" else "GREATSWORD"
 	var col: Color = Color(1.0, 0.48, 0.14) if enchant_id == "pyre" else (Color(0.32, 0.90, 1.0) if enchant_id == "cryo" else Color(1.0, 0.88, 0.52))
-	hud.add_popup(player.position + Vector2(0.0, -40.0), label, col, 0.95)
+	hud.add_popup(player.position + Vector2(0.0, -48.0), label, col, 0.95)
 
 func _on_player_sand_event(world_x: float, radius: float, impulse: float, spread_vx: float, convert_mat: int) -> void:
 	sand_world.disturb_floor(world_x, radius, impulse, spread_vx, convert_mat)
+
+func _on_boss_footstep(world_x: float) -> void:
+	add_shake(0.16)
+	sand_world.disturb_floor(world_x, 22.0, 58.0, 75.0, -1)
+	AudioSynth.play_sfx("block_thud", -9.0, 0.58)
 
 func _on_boss_sand_shed(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float) -> void:
 	sand_world.spawn_sand_burst(world_pos, count, dir, speed_min, speed_max, sand_world.get_default_sand_mat(), 1.35)
@@ -172,22 +189,23 @@ func _on_boss_telegraph(telegraph_type: String, _world_pos: Vector2) -> void:
 
 func _on_boss_floor_slam(world_x: float, radius: float, impulse: float, spread_vx: float, is_fire_wave: bool, wave_dir: int) -> void:
 	sand_world.disturb_floor(world_x, radius, impulse, spread_vx, SandWorld.Mat.PYRE_SAND if is_fire_wave else -1)
-	sand_world.spawn_sand_burst(Vector2(world_x, FLOOR_Y - 4.0), 42, Vector2(0.0, -1.0), 90.0, 220.0, SandWorld.Mat.PYRE_SAND if is_fire_wave else sand_world.get_default_sand_mat(), 1.15)
-	add_shake(0.55)
-	AudioSynth.play_sfx("hit_heavy", 0.5, 0.72)
+	sand_world.spawn_sand_burst(Vector2(world_x, FLOOR_Y - 4.0), 34, Vector2(0.0, -1.0), 90.0, 210.0, SandWorld.Mat.PYRE_SAND if is_fire_wave else sand_world.get_default_sand_mat(), 1.15)
+	add_shake(0.62)
+	AudioSynth.play_sfx("hit_heavy", 0.5, 0.68)
 	if is_fire_wave:
 		molten_waves.append({
 			"x": world_x,
 			"dir": float(wave_dir),
 			"speed": 185.0,
-			"life": 1.4,
+			"life": 1.35,
 			"hit_done": false,
 		})
 
 func _on_boss_phase2() -> void:
 	GameState.reached_phase_2 = true
 	hitstop_frames = 8
-	add_shake(0.85)
+	trigger_slowmo(0.45, 0.28)
+	add_shake(0.88)
 	trigger_flash(Color(1.0, 0.36, 0.12), 0.42)
 	cam_zoom_target = 1.07
 	AudioSynth.play_sfx("boss_phase2_roar", 2.0, 1.0)
@@ -196,20 +214,32 @@ func _on_boss_phase2() -> void:
 func _on_boss_poise_broken() -> void:
 	GameState.total_poise_breaks += 1
 	hitstop_frames = 7
-	add_shake(0.75)
-	trigger_flash(Color(1.0, 0.86, 0.30), 0.35)
+	add_shake(0.76)
+	trigger_flash(Color(1.0, 0.86, 0.30), 0.34)
 	cam_zoom_target = 1.06
 	AudioSynth.play_sfx("poise_break", 2.0, 1.0)
 	hud.show_banner("POISE BROKEN!", Color(1.0, 0.88, 0.28), 1.4)
 
+func _on_boss_shocked() -> void:
+	trigger_slowmo(0.60, 0.22)
+	hitstop_frames = 10
+	add_shake(0.95)
+	trigger_flash(Color(1.0, 0.92, 0.55), 0.50)
+	cam_zoom_target = 1.10
+	sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -96.0), 86, Vector2(0.0, -1.0), 90.0, 260.0, sand_world.get_default_sand_mat(), PI)
+	sand_world.trigger_rolling_siphon(hud.get_vessel_world_pos(), 0.82)
+	AudioSynth.play_sfx("poise_break", 2.5, 1.25)
+	hud.show_banner("SHOCK! ARMOR FRACTURED", Color(1.0, 0.94, 0.40), 1.7)
+
 func _on_boss_defeated() -> void:
 	run_is_victory = true
 	hitstop_frames = 12
+	trigger_slowmo(0.75, 0.22)
 	add_shake(1.0)
 	trigger_flash(Color(1.0, 0.90, 0.52), 0.58)
-	cam_zoom_target = 1.09
+	cam_zoom_target = 1.10
 	AudioSynth.play_sfx("boss_defeat", 2.5, 1.0)
-	sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -34.0), 420, Vector2(0.0, -1.0), 90.0, 310.0, sand_world.get_default_sand_mat(), PI)
+	sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -64.0), 96, Vector2(0.0, -1.0), 90.0, 290.0, sand_world.get_default_sand_mat(), PI)
 	var victory_bonus: float = roundf(140.0 * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult())
 	_award_sand(victory_bonus)
 	GameState.record_victory()
@@ -219,9 +249,10 @@ func _on_boss_defeated() -> void:
 func _on_player_died() -> void:
 	run_is_victory = false
 	hitstop_frames = 9
+	trigger_slowmo(0.50, 0.24)
 	add_shake(0.85)
 	trigger_flash(Color(0.95, 0.16, 0.18), 0.48)
-	sand_world.spawn_sand_burst(player.position + Vector2(0.0, -18.0), 110, Vector2(0.0, -1.0), 65.0, 210.0, SandWorld.Mat.RUST_SAND, PI)
+	sand_world.spawn_sand_burst(player.position + Vector2(0.0, -24.0), 75, Vector2(0.0, -1.0), 65.0, 210.0, SandWorld.Mat.RUST_SAND, PI)
 	GameState.record_death(GameState.last_death_cause if GameState.last_death_cause != "" else "combo", varek.get_hp_pct())
 	hud.show_banner("VESSEL SHATTERED", Color(1.0, 0.34, 0.30), 1.1)
 	_begin_siphon_transition(0.88)
@@ -235,18 +266,32 @@ func _begin_siphon_transition(delay: float) -> void:
 func _on_siphon_grain_arrived(_count: int) -> void:
 	hud.pulse_vessel()
 	if siphon_sfx_cooldown <= 0.0:
-		siphon_sfx_cooldown = 0.048
-		AudioSynth.play_sfx("sand_tick", -8.0, clampf(0.85 + (1.0 - siphon_wait_timer) * 0.65, 0.8, 1.55))
+		siphon_sfx_cooldown = 0.055
+		AudioSynth.play_sfx("sand_tick", -8.0, clampf(0.92 + float(hits_since_siphon) * 0.12, 0.85, 1.55))
 
 func _award_sand(amount: float) -> void:
 	var val: float = maxf(0.0, amount)
 	run_sand_harvested += val
 	GameState.add_sand(val)
 
-func _on_player_attack_hitbox(rect: Rect2, spec: FrameData.AttackSpec, _weapon_id: String, enchant_id: String, hit_origin: Vector2) -> void:
+func _on_player_throw_attempt(_world_pos: Vector2, dir: int) -> void:
+	if game_phase != Phase.FIGHT or not varek.can_be_thrown():
+		return
+	var dmg: float = GameState.get_player_base_damage() * 2.15
+	varek.apply_damage(dmg, 40.0, float(dir) * 180.0, "torso")
+	sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -44.0), 48, Vector2(float(dir), -0.5), 90.0, 230.0, sand_world.get_default_sand_mat(), 1.0)
+	_award_sand((20.0 + dmg * 0.5) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult())
+	trigger_slowmo(0.32, 0.30)
+	hitstop_frames = 7
+	add_shake(0.65)
+	AudioSynth.play_sfx("hit_heavy", 1.5, 0.82)
+	hud.add_popup(varek.position + Vector2(0.0, -86.0), "THROW!", Color(1.0, 0.86, 0.32), 1.3)
+
+func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: FrameData.AttackSpec, _weapon_id: String, enchant_id: String) -> void:
 	if game_phase != Phase.FIGHT or varek.state == VarekBoss.State.DEAD:
 		return
-	if not rect.intersects(varek.get_hurtbox()):
+	var hit_zone: String = SkeletonRig.test_strike_vs_hurtboxes(a, b, radius, varek.get_hurtboxes())
+	if hit_zone == "":
 		return
 
 	hud.skip_clash()
@@ -255,30 +300,38 @@ func _on_player_attack_hitbox(rect: Rect2, spec: FrameData.AttackSpec, _weapon_i
 
 	var dmg: float = GameState.get_player_base_damage() * spec.damage_mult
 	var poise_dmg: float = spec.poise_dmg * GameState.get_player_poise_mult()
+	var is_head_hit: bool = (hit_zone == "head")
 	var is_shatter: bool = false
 
+	if is_head_hit:
+		dmg *= 1.60 # SF2 HEAD HIT +60% DAMAGE!
+		poise_dmg *= 1.50
+		trigger_slowmo(0.34, 0.25)
+		cam_zoom_target = 1.08
+
 	if varek.state == VarekBoss.State.STAGGERED:
-		dmg *= 1.75
+		dmg *= 1.55
 	if varek.is_chilled() and spec.is_heavy:
 		dmg *= 2.5
 		is_shatter = true
 		varek.chill_timer = 0.0
+		trigger_slowmo(0.40, 0.24)
 		AudioSynth.play_sfx("cryo_shatter", 2.0, 1.0)
-		hud.add_popup(varek.position + Vector2(0.0, -68.0), "SHATTER!", Color(0.38, 0.95, 1.0), 1.35)
-		sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -34.0), 95, Vector2(float(player.facing), -0.6), 95.0, 260.0, SandWorld.Mat.CRYO_SAND, 1.2)
+		hud.add_popup(varek.position + Vector2(0.0, -112.0), "SHATTER!", Color(0.38, 0.95, 1.0), 1.35)
+		sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -64.0), 68, Vector2(float(player.facing), -0.6), 95.0, 250.0, SandWorld.Mat.CRYO_SAND, 1.2)
 
-	var dmg_res: Dictionary = varek.apply_damage(dmg, poise_dmg, float(player.facing) * spec.knockback.x)
-	var impact_pos: Vector2 = Vector2(clampf(hit_origin.x, varek.position.x - 16.0, varek.position.x + 16.0), varek.position.y - 34.0)
+	var dmg_res: Dictionary = varek.apply_damage(dmg, poise_dmg, float(player.facing) * spec.knockback.x, hit_zone)
+	var impact_pos: Vector2 = (a + b) * 0.5
+	impact_pos.x = clampf(impact_pos.x, varek.position.x - 28.0, varek.position.x + 28.0)
 
-	# Combo tracking
 	run_combo += 1
-	run_combo_timer = 2.0
+	run_combo_timer = 2.1
 	if run_combo > run_best_combo:
 		run_best_combo = run_combo
 	if run_combo > GameState.best_combo:
 		GameState.best_combo = run_combo
 
-	# Falling-sand burst along hit vector!
+	# Falling-sand burst along hit vector (lean burst count keeps phones buttery!)
 	var burst_mat: int = sand_world.get_default_sand_mat()
 	if enchant_id == "pyre":
 		burst_mat = SandWorld.Mat.PYRE_SAND
@@ -290,26 +343,28 @@ func _on_player_attack_hitbox(rect: Rect2, spec: FrameData.AttackSpec, _weapon_i
 		sand_world.freeze_area(varek.position.x, 40.0)
 		varek.apply_chill(3.2)
 
-	var burst_count: int = spec.sand_burst
-	if varek.state == VarekBoss.State.STAGGERED:
-		burst_count = int(float(burst_count) * 1.65)
-	sand_world.spawn_sand_burst(impact_pos, burst_count, Vector2(float(player.facing), -0.35), 75.0, 235.0, burst_mat, 0.78)
-	sand_world.disturb_floor(varek.position.x, 28.0, 75.0, 105.0, -1)
+	sand_world.spawn_sand_burst(impact_pos, spec.sand_burst + (18 if is_head_hit else 0), Vector2(float(player.facing), -0.35), 75.0, 230.0, burst_mat, 0.78)
 
-	# Sand yield per hit!
-	var base_sand: float = (4.5 + dmg * 0.42) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult()
+	# Sand yield credited immediately + ROLLING AUTO-SIPHON every 2–3 hits so mobile never lags!
+	var base_sand: float = (5.0 + dmg * 0.44) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult()
+	if is_head_hit:
+		base_sand *= 1.5
 	if varek.state == VarekBoss.State.STAGGERED:
-		base_sand *= 1.6
+		base_sand *= 1.45
 	if is_shatter:
-		base_sand *= 1.8
+		base_sand *= 1.75
 	_award_sand(base_sand)
 
-	# Juice: Hitstop + Camera Shake + Flash + SFX + Floating Popups
-	hitstop_frames = maxi(hitstop_frames, spec.hitstop + (3 if is_shatter else 0))
-	add_shake(0.28 + (0.28 if spec.is_heavy else 0.0) + (0.22 if is_shatter else 0.0))
-	if spec.is_ex or is_shatter:
-		trigger_flash(Color(1.0, 0.88, 0.48) if spec.is_ex else Color(0.45, 0.94, 1.0), 0.25)
-		cam_zoom_target = 1.06
+	hits_since_siphon += 1
+	if hits_since_siphon >= 3 or (hits_since_siphon >= 2 and sand_world.settled_grain_count >= 75) or sand_world.settled_grain_count >= 150:
+		hits_since_siphon = 0
+		sand_world.trigger_rolling_siphon(hud.get_vessel_world_pos(), 0.80)
+
+	# Juice
+	hitstop_frames = maxi(hitstop_frames, spec.hitstop + (3 if is_head_hit or is_shatter else 0))
+	add_shake(0.28 + (0.26 if spec.is_heavy else 0.0) + (0.24 if is_head_hit else 0.0))
+	if spec.is_ex or is_shatter or is_head_hit:
+		trigger_flash(Color(1.0, 0.88, 0.48) if not is_shatter else Color(0.45, 0.94, 1.0), 0.24)
 	elif spec.is_heavy:
 		trigger_flash(Color.WHITE, 0.12)
 
@@ -318,62 +373,74 @@ func _on_player_attack_hitbox(rect: Rect2, spec: FrameData.AttackSpec, _weapon_i
 	else:
 		AudioSynth.play_sfx("hit_light", -1.0, 1.0 + float(run_combo % 5) * 0.04)
 
-	var num_col: Color = Color(0.42, 0.95, 1.0) if is_shatter else (Color(1.0, 0.86, 0.30) if spec.is_heavy else Color(1.0, 0.96, 0.90))
-	hud.add_popup(impact_pos + Vector2(0.0, -12.0), str(int(roundf(dmg))), num_col, 1.25 if (spec.is_heavy or is_shatter) else 0.95)
-	hud.add_popup(impact_pos + Vector2(10.0, -2.0), "+%s" % GameState.format_num(base_sand), Color(1.0, 0.72, 0.32), 0.78)
+	if is_head_hit:
+		hud.add_popup(impact_pos + Vector2(0.0, -18.0), "HEAD HIT!", Color(1.0, 0.92, 0.28), 1.35)
+		hud.add_popup(impact_pos + Vector2(0.0, -4.0), "%d" % int(roundf(dmg)), Color(1.0, 0.84, 0.28), 1.2)
+	else:
+		var num_col: Color = Color(0.42, 0.95, 1.0) if is_shatter else (Color(1.0, 0.86, 0.30) if spec.is_heavy else Color(1.0, 0.96, 0.90))
+		hud.add_popup(impact_pos + Vector2(0.0, -12.0), str(int(roundf(dmg))), num_col, 1.22 if spec.is_heavy else 0.95)
+	hud.add_popup(impact_pos + Vector2(12.0, 2.0), "+%s" % GameState.format_num(base_sand), Color(1.0, 0.72, 0.32), 0.78)
 
 	if bool(dmg_res["defeated"]):
 		return
 
-func _on_boss_attack_hitbox(rect: Rect2, damage: float, telegraph: String, cause_id: String, knock_vec: Vector2) -> void:
+func _on_boss_strike_segment(a: Vector2, b: Vector2, radius: float, damage: float, telegraph: String, zone_type: String, cause_id: String, knock_vec: Vector2, knockdown: bool) -> void:
 	if game_phase != Phase.FIGHT or player.state == FighterPlayer.State.DEAD:
 		return
-	if not rect.intersects(player.get_hurtbox()):
+	var hit_zone: String = SkeletonRig.test_strike_vs_hurtboxes(a, b, radius, player.get_hurtboxes())
+	if hit_zone == "":
 		return
 
-	# Check i-frame dodge
+	# Check i-frame dodge / roll / knockdown invulnerability
 	if player.is_invulnerable():
-		player.ex_meter = minf(100.0, player.ex_meter + 5.0)
-		hud.add_popup(player.position + Vector2(0.0, -38.0), "DODGE", Color(0.45, 0.94, 1.0), 0.9)
-		sand_world.disturb_floor(player.position.x, 20.0, 80.0, 110.0, -1)
+		player.ex_meter = minf(100.0, player.ex_meter + 6.0)
+		hud.add_popup(player.position + Vector2(0.0, -46.0), "EVADE!", Color(0.45, 0.94, 1.0), 0.92)
+		sand_world.disturb_floor(player.position.x, 20.0, 72.0, 100.0, -1)
 		return
 
-	# Check PERFECT PARRY (on gold parryable strikes!)
+	# Check PERFECT PARRY (gold strikes!)
 	if player.is_parry_active() and telegraph == "gold":
 		run_parries += 1
 		GameState.total_parries += 1
 		player.on_perfect_parry()
 		varek.on_parried()
-		var parry_sand: float = (26.0 * (4.0 / 3.0 if GameState.has_move("parry_mastery") else 1.0)) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult()
+		var parry_sand: float = (28.0 * (4.0 / 3.0 if GameState.has_move("parry_mastery") else 1.0)) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult()
 		_award_sand(parry_sand)
-		sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -36.0), 95, Vector2(float(player.facing), -0.55), 110.0, 260.0, sand_world.get_default_sand_mat(), 1.1)
+		sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -64.0), 65, Vector2(float(player.facing), -0.55), 110.0, 240.0, sand_world.get_default_sand_mat(), 1.1)
+		sand_world.trigger_rolling_siphon(hud.get_vessel_world_pos(), 0.72)
 		hitstop_frames = 9
-		add_shake(0.72)
+		trigger_slowmo(0.42, 0.22)
+		add_shake(0.75)
 		trigger_flash(Color(1.0, 0.90, 0.36), 0.36)
-		cam_zoom_target = 1.07
+		cam_zoom_target = 1.08
 		AudioSynth.play_sfx("parry_clang", 2.0, 1.0)
 		hud.show_banner("PARRY! +%s SAND" % GameState.format_num(parry_sand), Color(1.0, 0.90, 0.28), 1.05)
-		hud.add_popup(player.position + Vector2(0.0, -46.0), "PARRY!", Color(1.0, 0.94, 0.32), 1.45)
+		hud.add_popup(player.position + Vector2(0.0, -52.0), "PARRY!", Color(1.0, 0.94, 0.32), 1.45)
 		return
 
-	# Check standard block (cannot block Crimson unblockables!)
-	if player.is_blocking() and telegraph != "crimson":
+	# SF2 PASSIVE AUTO-BLOCK: Neutral IDLE blocks high/mid; CROUCH blocks low!
+	var can_auto_block: bool = (telegraph != "crimson") and (
+		(zone_type == "low" and player.is_auto_blocking_low()) or
+		(zone_type != "low" and player.is_auto_blocking_high())
+	)
+	if can_auto_block:
 		var knock_dir: float = -1.0 if varek.position.x > player.position.x else 1.0
-		player.on_blocked_hit(18.0, damage * 0.28, knock_dir)
-		add_shake(0.28)
-		hud.add_popup(player.position + Vector2(0.0, -38.0), "GUARD", Color(0.84, 0.86, 0.92), 0.9)
+		player.on_blocked_hit(16.0, damage * 0.22, knock_dir)
+		add_shake(0.24)
+		hud.add_popup(player.position + Vector2(0.0, -46.0), "BLOCK", Color(0.84, 0.86, 0.92), 0.9)
 		return
 
 	# Player hit!
+	var final_dmg: float = damage * (1.25 if hit_zone == "head" else 1.0)
 	run_no_hit_time = 0.0
 	run_combo = 0
 	GameState.last_death_cause = cause_id
-	player.take_damage(damage, knock_vec)
-	add_shake(0.58)
+	player.take_damage(final_dmg, knock_vec, hit_zone, knockdown)
+	add_shake(0.60)
 	trigger_flash(Color(1.0, 0.18, 0.18), 0.26)
 	hitstop_frames = 5
-	sand_world.spawn_sand_burst(player.position + Vector2(0.0, -18.0), 28, Vector2(signf(knock_vec.x), -0.4), 60.0, 160.0, SandWorld.Mat.RUST_SAND, 0.9)
-	hud.add_popup(player.position + Vector2(0.0, -40.0), "-%d" % int(roundf(damage)), Color(1.0, 0.34, 0.30), 1.15)
+	sand_world.spawn_sand_burst(player.position + Vector2(0.0, -24.0), 22, Vector2(signf(knock_vec.x), -0.4), 60.0, 155.0, SandWorld.Mat.RUST_SAND, 0.9)
+	hud.add_popup(player.position + Vector2(0.0, -48.0), "-%d" % int(roundf(final_dmg)), Color(1.0, 0.34, 0.30), 1.15)
 
 func add_shake(amount: float) -> void:
 	shake_trauma = clampf(shake_trauma + amount, 0.0, 1.0)
@@ -387,12 +454,10 @@ func _physics_process(delta: float) -> void:
 	if siphon_sfx_cooldown > 0.0:
 		siphon_sfx_cooldown = maxf(0.0, siphon_sfx_cooldown - delta)
 
-	# Quick rematch shortcut from Crucible
 	if game_phase == Phase.CRUCIBLE and Input.is_action_just_pressed("quick_rematch"):
 		start_new_run()
 		return
 
-	# Skip clash intro on any movement/attack
 	if hud.clash_timer > 0.0 and (
 		Input.is_action_just_pressed("move_left") or
 		Input.is_action_just_pressed("move_right") or
@@ -403,11 +468,9 @@ func _physics_process(delta: float) -> void:
 		hud.skip_clash()
 		varek.skip_intro()
 
-	# Ambient ash motes
 	for m: Dictionary in ash_motes:
 		var mp: Vector2 = m["pos"]
-		var mv: Vector2 = m["vel"]
-		mp += mv * delta
+		mp += (m["vel"] as Vector2) * delta
 		if mp.x < -4.0:
 			mp.x = ARENA_W + 4.0
 		if mp.y > FLOOR_Y:
@@ -415,14 +478,20 @@ func _physics_process(delta: float) -> void:
 			mp.x = randf_range(0.0, ARENA_W)
 		m["pos"] = mp
 
-	# Update preview capture automation if invoked via --capture-preview
-	if _capture_mode:
-		_step_capture_preview()
+	if _demo_mode:
+		_step_demo_capture()
 
-	# Screen flash & camera decay
 	flash_alpha = maxf(0.0, flash_alpha - delta * 2.2)
 	shake_trauma = maxf(0.0, shake_trauma - delta * 3.1)
 	cam_zoom_target = lerpf(cam_zoom_target, 1.0, clampf(delta * 5.0, 0.0, 1.0))
+
+	# Dramatic SF2 slow-motion scaling (local to combat only!)
+	var eff_dt: float = delta
+	if slowmo_timer > 0.0:
+		slowmo_timer = maxf(0.0, slowmo_timer - delta)
+		eff_dt = delta * slowmo_scale
+		if slowmo_timer == 0.0:
+			slowmo_scale = 1.0
 
 	if game_phase == Phase.FIGHT:
 		if run_combo_timer > 0.0:
@@ -437,14 +506,13 @@ func _physics_process(delta: float) -> void:
 		if hitstop_frames > 0:
 			hitstop_frames -= 1
 		else:
-			player.touch_move_axis = touch.move_axis
+			player.touch_dir_vec = touch.dir_vec
 			player.touch_hold_block = touch.holding_block
-			player.step_tick(delta, varek.position.x)
-			varek.step_tick(delta, player.position)
-			_step_molten_waves(delta)
+			player.step_tick(eff_dt, varek.position.x, varek.can_be_thrown())
+			varek.step_tick(eff_dt, player.position)
+			_step_molten_waves(eff_dt)
 			sand_world.step_simulation(delta)
 
-			# Elemental dunes interaction check every 10 frames
 			hazard_tick_counter += 1
 			if hazard_tick_counter >= 10:
 				hazard_tick_counter = 0
@@ -464,12 +532,9 @@ func _physics_process(delta: float) -> void:
 				"boss_hp_pct": varek.get_hp_pct(),
 			})
 
-	# Camera dynamic framing + trauma shake
 	var mid_x: float = lerpf(ARENA_W * 0.5, (player.position.x + varek.position.x) * 0.5, 0.22)
 	var shake_mag: float = shake_trauma * shake_trauma * 9.5
-	var sx: float = randf_range(-shake_mag, shake_mag)
-	var sy: float = randf_range(-shake_mag, shake_mag)
-	cam.position = Vector2(clampf(mid_x, 210.0, 270.0) + sx, ARENA_H * 0.5 + sy)
+	cam.position = Vector2(clampf(mid_x, 210.0, 270.0) + randf_range(-shake_mag, shake_mag), ARENA_H * 0.5 + randf_range(-shake_mag, shake_mag))
 	cam.zoom = cam.zoom.lerp(Vector2(cam_zoom_target, cam_zoom_target), clampf(delta * 12.0, 0.0, 1.0))
 
 	_push_hud_state()
@@ -482,7 +547,7 @@ func _step_molten_waves(dt: float) -> void:
 		var life: float = float(w["life"]) - dt
 		w["x"] = wx
 		w["life"] = life
-		sand_world.disturb_floor(wx, 10.0, 75.0, 65.0, SandWorld.Mat.PYRE_SAND)
+		sand_world.disturb_floor(wx, 10.0, 68.0, 60.0, SandWorld.Mat.PYRE_SAND)
 		if life <= 0.0 or wx < 20.0 or wx > ARENA_W - 20.0:
 			molten_waves.remove_at(i)
 			continue
@@ -491,26 +556,24 @@ func _step_molten_waves(dt: float) -> void:
 			if wave_box.intersects(player.get_hurtbox()):
 				w["hit_done"] = true
 				if player.is_invulnerable():
-					hud.add_popup(player.position + Vector2(0.0, -36.0), "DODGE", Color(0.45, 0.94, 1.0), 0.9)
+					hud.add_popup(player.position + Vector2(0.0, -44.0), "EVADE!", Color(0.45, 0.94, 1.0), 0.9)
 				else:
 					GameState.last_death_cause = "fire_wave"
 					run_no_hit_time = 0.0
-					player.take_damage(varek.base_damage * 0.85, Vector2(float(w["dir"]) * 125.0, -90.0))
+					player.take_damage(varek.base_damage * 0.85, Vector2(float(w["dir"]) * 125.0, -90.0), "legs", true)
 					add_shake(0.42)
 					trigger_flash(Color(1.0, 0.36, 0.12), 0.22)
 
 func _process_boss_dune_hazards() -> void:
 	if varek.state == VarekBoss.State.DEAD:
 		return
-	var hz: Dictionary = sand_world.sample_hazard_at(varek.position.x, 22.0)
-	var pyre_c: int = int(hz["pyre_count"])
-	var cryo_c: int = int(hz["cryo_count"])
-	if pyre_c >= 6:
-		var burn_dmg: float = maxf(2.0, GameState.get_player_base_damage() * 0.24)
+	var hz: Dictionary = sand_world.sample_hazard_at(varek.position.x, 26.0)
+	if int(hz["pyre_count"]) >= 4:
+		var burn_dmg: float = maxf(2.0, GameState.get_player_base_damage() * 0.26)
 		varek.apply_burn_visual(0.6)
-		varek.apply_damage(burn_dmg, 0.0, 0.0)
-		hud.add_popup(varek.position + Vector2(randf_range(-10.0, 10.0), -58.0), str(int(roundf(burn_dmg))), Color(1.0, 0.48, 0.14), 0.78)
-	if cryo_c >= 6:
+		varek.apply_damage(burn_dmg, 0.0, 0.0, "legs")
+		hud.add_popup(varek.position + Vector2(randf_range(-12.0, 12.0), -98.0), str(int(roundf(burn_dmg))), Color(1.0, 0.48, 0.14), 0.78)
+	if int(hz["cryo_count"]) >= 4:
 		varek.apply_chill(0.9)
 
 func _push_hud_state() -> void:
@@ -526,21 +589,20 @@ func _push_hud_state() -> void:
 	)
 
 func _draw() -> void:
-	# --- HANDMADE PROCEDURAL RUINED ASHEN CATHEDRAL ---
 	# Sky gradient bands
 	draw_rect(Rect2(-40.0, -40.0, ARENA_W + 80.0, 62.0), Color(0.08, 0.045, 0.07))
 	draw_rect(Rect2(-40.0, 22.0, ARENA_W + 80.0, 62.0), Color(0.13, 0.06, 0.07))
 	draw_rect(Rect2(-40.0, 84.0, ARENA_W + 80.0, 74.0), Color(0.19, 0.08, 0.07))
-	draw_rect(Rect2(-40.0, 158.0, ARENA_W + 80.0, 78.0), Color(0.24, 0.11, 0.08))
+	draw_rect(Rect2(-40.0, 158.0, ARENA_W + 80.0, 82.0), Color(0.24, 0.11, 0.08))
 
-	# Cracked eclipsed sun behind the cathedral arches
+	# Cracked eclipsed sun cleanly framed between cathedral pillars
 	var sun_c: Vector2 = Vector2(240.0, 96.0)
-	draw_circle(sun_c, 48.0, Color(0.86, 0.34, 0.14, 0.18))
-	draw_circle(sun_c, 34.0, Color(0.95, 0.56, 0.24, 0.42))
-	draw_circle(sun_c, 28.0, Color(0.09, 0.045, 0.06))
-	draw_arc(sun_c, 28.5, 0.0, TAU, 28, Color(1.0, 0.72, 0.30, 0.80), 1.8)
+	draw_circle(sun_c, 52.0, Color(0.86, 0.34, 0.14, 0.18))
+	draw_circle(sun_c, 36.0, Color(0.95, 0.56, 0.24, 0.44))
+	draw_circle(sun_c, 30.0, Color(0.09, 0.045, 0.06))
+	draw_arc(sun_c, 30.5, 0.0, TAU, 28, Color(1.0, 0.72, 0.30, 0.82), 1.8)
 
-	# Far gothic arches silhouette framing the eclipsed sun
+	# Far gothic arches flanking the eclipsed sun
 	for ax: int in [68, 162, 318, 412]:
 		var x: float = float(ax)
 		draw_rect(Rect2(x - 10.0, 44.0, 20.0, FLOOR_Y - 44.0), Color(0.11, 0.065, 0.08))
@@ -550,13 +612,13 @@ func _draw() -> void:
 	draw_arc(Vector2(240.0, 74.0), 78.0, PI, TAU, 24, Color(0.11, 0.065, 0.08), 7.0)
 	draw_arc(Vector2(365.0, 68.0), 47.0, PI, TAU, 18, Color(0.11, 0.065, 0.08), 7.0)
 
-	# Midground ruined side pillars
+	# Midground ruined side walls
 	draw_rect(Rect2(0.0, 0.0, 24.0, FLOOR_Y), Color(0.07, 0.05, 0.07))
 	draw_rect(Rect2(ARENA_W - 24.0, 0.0, 24.0, FLOOR_Y), Color(0.07, 0.05, 0.07))
 	draw_line(Vector2(24.0, 0.0), Vector2(24.0, FLOOR_Y), Color(0.30, 0.18, 0.14), 2.0)
 	draw_line(Vector2(ARENA_W - 24.0, 0.0), Vector2(ARENA_W - 24.0, FLOOR_Y), Color(0.30, 0.18, 0.14), 2.0)
 
-	# Flickering forge braziers flanking the battleground
+	# Flickering forge braziers
 	for bx: float in [64.0, 416.0]:
 		var fl: float = 0.78 + 0.22 * sin(_bg_time * 16.0 + bx)
 		draw_rect(Rect2(bx - 6.0, FLOOR_Y - 26.0, 12.0, 26.0), Color(0.15, 0.12, 0.14))
@@ -568,16 +630,14 @@ func _draw() -> void:
 			Vector2(bx + sin(_bg_time * 22.0 + bx) * 2.0, FLOOR_Y - 42.0 * fl),
 		]), Color(1.0, 0.68, 0.20))
 
-	# Ambient ash motes
 	for m: Dictionary in ash_motes:
-		var mp: Vector2 = m["pos"]
-		draw_circle(mp, float(m["size"]) * 0.5, Color(0.95, 0.76, 0.56, float(m["alpha"])))
+		draw_circle(m["pos"] as Vector2, float(m["size"]) * 0.5, Color(0.95, 0.76, 0.56, float(m["alpha"])))
 
-	# Scorched flagstone arena floor
+	# Flagstone floor
 	draw_rect(Rect2(-40.0, FLOOR_Y, ARENA_W + 80.0, ARENA_H - FLOOR_Y + 40.0), Color(0.11, 0.085, 0.095))
 	draw_line(Vector2(-40.0, FLOOR_Y), Vector2(ARENA_W + 40.0, FLOOR_Y), Color(0.46, 0.30, 0.22), 2.0)
 	for fx: int in range(24, 460, 28):
-		draw_line(Vector2(float(fx), FLOOR_Y + 2.0), Vector2(float(fx), FLOOR_Y + 38.0), Color(0.07, 0.05, 0.06), 1.0)
+		draw_line(Vector2(float(fx), FLOOR_Y + 2.0), Vector2(float(fx), FLOOR_Y + 34.0), Color(0.07, 0.05, 0.06), 1.0)
 		draw_rect(Rect2(float(fx) + 4.0, FLOOR_Y + 5.0, 18.0, 3.0), Color(0.18, 0.13, 0.13))
 
 	# Molten Phase 2 floor waves
@@ -595,47 +655,53 @@ func _draw() -> void:
 			Vector2(wx, FLOOR_Y - 14.0 * pulse),
 		]), Color(1.0, 0.92, 0.46, 0.95))
 
-	# Impact screen flash overlay
 	if flash_alpha > 0.01:
 		var fc: Color = flash_color
 		fc.a = flash_alpha
 		draw_rect(Rect2(-60.0, -60.0, ARENA_W + 120.0, ARENA_H + 120.0), fc)
 
-func _step_capture_preview() -> void:
-	_capture_frame += 1
-	if _capture_frame == 12:
+func _step_demo_capture() -> void:
+	_demo_frame += 1
+	if _demo_frame == 14:
 		hud.skip_clash()
 		varek.skip_intro()
-		player.position = Vector2(215.0, FLOOR_Y)
-		varek.position = Vector2(268.0, FLOOR_Y)
-		GameState.add_sand(420.0)
+		GameState.add_sand(480.0)
+		GameState.buy_stat("attack_power")
+		GameState.buy_stat("max_hp")
 		GameState.buy_weapon("greatsword")
 		GameState.buy_enchant("pyre")
-		GameState.set_weapon_enchant("gauntlets", "pyre")
-		sand_world.spawn_sand_burst(Vector2(260.0, 194.0), 190, Vector2(1.0, -0.5), 70.0, 210.0, SandWorld.Mat.RUST_SAND, 0.95)
-		sand_world.spawn_sand_burst(Vector2(252.0, 200.0), 110, Vector2(-0.6, -0.7), 60.0, 170.0, SandWorld.Mat.PYRE_SAND, 0.9)
-		sand_world.disturb_floor(265.0, 40.0, 120.0, 120.0, -1)
-	elif _capture_frame == 38:
-		player.queue_buffered_action("heavy")
-		varek.apply_damage(120.0, 45.0, 40.0)
-		sand_world.spawn_sand_burst(Vector2(262.0, 195.0), 160, Vector2(1.0, -0.45), 95.0, 250.0, SandWorld.Mat.PYRE_SAND, 0.85)
-		hud.add_popup(Vector2(256.0, 170.0), "PARRY!", Color(1.0, 0.92, 0.30), 1.4)
-		hud.add_popup(Vector2(278.0, 184.0), "+48", Color(1.0, 0.72, 0.32), 0.95)
-		hud.show_banner("PHASE II · THE FURNACE", Color(1.0, 0.46, 0.14), 1.5)
-	elif _capture_frame == 48:
+		player.reset_for_fight()
+		player.swap_weapon()
+		player.position = Vector2(204.0, FLOOR_Y)
+		varek.position = Vector2(292.0, FLOOR_Y)
+		sand_world.spawn_sand_burst(Vector2(276.0, 178.0), 72, Vector2(-0.8, -0.45), 65.0, 180.0, SandWorld.Mat.PYRE_SAND, 0.95)
+	elif _demo_frame == 48:
+		player.queue_buffered_action("weapon")
+		varek.apply_damage(120.0, 110.0, 40.0, "head")
+		sand_world.spawn_sand_burst(Vector2(284.0, 150.0), 82, Vector2(0.8, -0.55), 80.0, 210.0, SandWorld.Mat.RUST_SAND, 1.0)
+		sand_world.trigger_rolling_siphon(hud.get_vessel_world_pos(), 0.72)
+		hud.add_popup(Vector2(286.0, 140.0), "HEAD HIT!", Color(1.0, 0.92, 0.28), 1.35)
+		hud.show_banner("SHOCK! ARMOR FRACTURED", Color(1.0, 0.94, 0.40), 1.6)
+	elif _demo_frame == 62:
 		var img_c: Image = get_viewport().get_texture().get_image()
 		if img_c != null:
-			img_c.save_png(_capture_dir.path_join("combat_preview.png"))
+			img_c.save_png(_demo_dir.path_join("sf2_combat.png"))
 		crucible.open_overlay(false, {
-			"harvested": 265.0,
-			"parries": 4,
-			"best_combo": 9,
-			"boss_hp_pct": 42.0,
+			"harvested": 340.0,
+			"parries": 5,
+			"best_combo": 11,
+			"boss_hp_pct": 38.0,
 		})
+		crucible.show_tab("tree")
 		touch.set_controls_visible(false)
-	elif _capture_frame == 54:
-		var img_u: Image = get_viewport().get_texture().get_image()
-		if img_u != null:
-			img_u.save_png(_capture_dir.path_join("crucible_preview.png"))
+	elif _demo_frame == 72:
+		var img_t: Image = get_viewport().get_texture().get_image()
+		if img_t != null:
+			img_t.save_png(_demo_dir.path_join("sf2_skilltree.png"))
+		crucible.show_tab("armory")
+	elif _demo_frame == 82:
+		var img_a: Image = get_viewport().get_texture().get_image()
+		if img_a != null:
+			img_a.save_png(_demo_dir.path_join("sf2_armory.png"))
 		GameState.reset_save()
 		get_tree().quit()

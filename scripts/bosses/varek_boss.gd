@@ -1,27 +1,32 @@
 class_name VarekBoss
 extends Node2D
 
-signal boss_attack_hitbox(rect: Rect2, damage: float, telegraph: String, cause_id: String, knock_vec: Vector2)
+signal boss_strike_segment(a: Vector2, b: Vector2, radius: float, damage: float, telegraph: String, zone_type: String, cause_id: String, knock_vec: Vector2, knockdown: bool)
 signal boss_telegraph(telegraph_type: String, world_pos: Vector2)
 signal boss_floor_slam(world_x: float, radius: float, impulse: float, spread_vx: float, is_fire_wave: bool, wave_dir: int)
+signal boss_footstep(world_x: float)
 signal boss_phase2_started()
 signal boss_poise_broken()
+signal boss_shocked()
 signal boss_sand_shed(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float)
 signal boss_defeated()
 
-const FLOOR_Y: float = 232.0
-const LEFT_X: float = 52.0
-const RIGHT_X: float = 428.0
+# TITAN-PLUS SCALE: ~120px tall vs 44px Ashborn player (~2.72x — slightly taller than SF2 Titan!)
+const FLOOR_Y: float = 236.0
+const LEFT_X: float = 56.0
+const RIGHT_X: float = 424.0
 const GRAVITY: float = 920.0
+const SCALE_H: float = 2.72
+const WEAPON_LEN: float = 104.0
 
 enum State {
 	INTRO,
 	IDLE,
 	APPROACH,
-	COMBO_1,
-	COMBO_2,
+	COMBO_1_HIGH,
+	COMBO_2_MID,
 	COMBO_3_DELAYED,
-	LUNGE_THRUST,
+	TITAN_CHARGE,
 	LOW_SWEEP,
 	LEAP_SLAM,
 	RECOVER,
@@ -34,12 +39,12 @@ var state: State = State.INTRO
 var facing: int = -1
 var velocity: Vector2 = Vector2.ZERO
 var state_frame: int = 0
-var recover_frames: int = 24
-var intro_frames: int = 50
+var recover_frames: int = 26
+var intro_frames: int = 40
 
-var max_hp: float = 420.0
-var hp: float = 420.0
-var base_damage: float = 16.0
+var max_hp: float = 440.0
+var hp: float = 440.0
+var base_damage: float = 17.0
 var speed_mult: float = 1.0
 var phase: int = 1
 var phase2_triggered: bool = false
@@ -47,52 +52,100 @@ var phase2_triggered: bool = false
 var max_poise: float = 100.0
 var poise: float = 100.0
 var poise_regen_delay: int = 0
+var shock_buildup: float = 0.0
 
 var chill_timer: float = 0.0
 var burn_visual_timer: float = 0.0
 var hit_flash_frames: int = 0
+var hit_recoil: float = 0.0
+var recoil_zone: String = "torso"
 var active_telegraph: String = "" # "gold", "crimson", "cyan", ""
 var _attack_emitted: bool = false
 var _leap_target_x: float = 200.0
 var _pattern_index: int = 0
+var _step_tick: int = 0
 var _anim_time: float = 0.0
 var _swing_smear_timer: float = 0.0
 var _swing_smear_type: String = ""
 
+var _poses: Dictionary[String, SkeletonRig.Pose] = {}
+var _current_pose: SkeletonRig.Pose
+var _joints: Dictionary = {}
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
 func _ready() -> void:
 	_rng.seed = 1337
+	_init_poses()
 	reset_for_fight()
 
+func _init_poses() -> void:
+	_poses["idle"] = SkeletonRig.Pose.make(0, 0, 174, 178, 28, 118, 42, 126, -20, 6, 22, 18, 134)
+	_poses["walk_a"] = SkeletonRig.Pose.make(0, 0.8, 170, 174, 22, 112, 48, 120, -28, 10, 26, 8, 124)
+	_poses["walk_b"] = SkeletonRig.Pose.make(0, -0.5, 176, 178, 38, 124, 28, 112, 22, 8, -24, 12, 138)
+
+	# High horizontal cleave (sweeps at y ~ 196..206 so player can DUCK or ROLL cleanly under!)
+	_poses["hi_wind"] = SkeletonRig.Pose.make(-2, 0, 186, 180, -14, 128, -28, 132, -24, 8, 24, 20, 208)
+	_poses["hi_strike"] = SkeletonRig.Pose.make(3, 0, 166, 174, 34, 118, 92, 102, -28, 6, 32, 18, 94)
+
+	# Mid backswing
+	_poses["mid_wind"] = SkeletonRig.Pose.make(-2, 1, 180, 176, 20, 110, 10, 48, -26, 8, 26, 20, 32)
+	_poses["mid_strike"] = SkeletonRig.Pose.make(4, 1, 160, 170, 24, 112, 86, 82, -28, 8, 34, 20, 74)
+
+	# Delayed crimson colossal overhead
+	_poses["ov_wind"] = SkeletonRig.Pose.make(-2, -1, 192, 184, -18, 166, -12, 176, -24, 6, 26, 22, 212)
+	_poses["ov_slam"] = SkeletonRig.Pose.make(5, 3, 146, 158, 16, 84, 72, 66, -34, 10, 40, 28, 46)
+
+	# SF2 Titan Shoulder / Headbutt Rush
+	_poses["charge_wind"] = SkeletonRig.Pose.make(-3, 4.5, 148, 160, 42, 132, 48, 138, -32, 22, 34, 26, 220)
+	_poses["charge_hit"] = SkeletonRig.Pose.make(6, 3.5, 132, 142, 26, 88, 68, 118, -38, 16, 42, 28, 232)
+
+	# Colossal Low Ankle Sweep (jump over!)
+	_poses["lo_wind"] = SkeletonRig.Pose.make(-2, 6.0, 148, 164, 18, 92, 16, 62, -36, 26, 40, 28, 18)
+	_poses["lo_strike"] = SkeletonRig.Pose.make(4, 6.5, 140, 156, 20, 96, 68, 72, -38, 30, 44, 28, 76)
+
+	# Staggered / SHOCK KNEEL — drops horned head RIGHT INTO STANDING EXECUTION RANGE!
+	_poses["kneel"] = SkeletonRig.Pose.make(2, 10.5, 138, 154, 18, 74, 34, 48, -46, 74, 52, 44, 88)
+	_poses["roar"] = SkeletonRig.Pose.make(0, -1, 198, 202, -36, 150, 142, 166, -26, 8, 26, 18, 228)
+
 func reset_for_fight() -> void:
-	max_hp = roundf(420.0 * GameState.get_cycle_hp_mult())
+	max_hp = roundf(440.0 * GameState.get_cycle_hp_mult())
 	hp = max_hp
-	base_damage = 16.0 * GameState.get_cycle_dmg_mult()
+	base_damage = 17.0 * GameState.get_cycle_dmg_mult()
 	speed_mult = GameState.get_cycle_speed_mult()
 	phase = 1
 	phase2_triggered = false
 	max_poise = 100.0 * (1.0 + float(GameState.selected_cycle - 1) * 0.18)
 	poise = max_poise
 	poise_regen_delay = 0
+	shock_buildup = 0.0
 	chill_timer = 0.0
 	burn_visual_timer = 0.0
 	hit_flash_frames = 0
+	hit_recoil = 0.0
 	active_telegraph = ""
 	_attack_emitted = false
 	_pattern_index = 0
+	_step_tick = 0
 	_swing_smear_timer = 0.0
-	position = Vector2(345.0, FLOOR_Y)
+	position = Vector2(342.0, FLOOR_Y)
 	velocity = Vector2.ZERO
 	facing = -1
 	state = State.INTRO
 	state_frame = 0
-	intro_frames = 42
+	intro_frames = 40
+	_current_pose = _poses["idle"]
+	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, WEAPON_LEN, 0.0, "")
 	queue_redraw()
 
+func get_hurtboxes() -> Dictionary:
+	return SkeletonRig.get_hurtboxes(_joints, position, SCALE_H)
+
 func get_hurtbox() -> Rect2:
-	var h: float = 52.0 if state == State.STAGGERED else 66.0
-	return Rect2(position.x - 18.0, position.y - h, 36.0, h)
+	var hb: Dictionary = get_hurtboxes()
+	var h: Rect2 = hb["head"] as Rect2
+	var t: Rect2 = hb["torso"] as Rect2
+	var l: Rect2 = hb["legs"] as Rect2
+	return h.merge(t).merge(l)
 
 func get_hp_pct() -> float:
 	if max_hp <= 0.0:
@@ -102,15 +155,19 @@ func get_hp_pct() -> float:
 func is_chilled() -> bool:
 	return chill_timer > 0.0
 
+func can_be_thrown() -> bool:
+	return state == State.IDLE or state == State.APPROACH or state == State.RECOVER or state == State.STAGGERED
+
 func apply_chill(duration: float) -> void:
 	chill_timer = maxf(chill_timer, duration)
 
 func apply_burn_visual(duration: float) -> void:
 	burn_visual_timer = maxf(burn_visual_timer, duration)
 
-func apply_damage(amount: float, poise_amount: float, knock_x: float) -> Dictionary:
+func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: String = "torso") -> Dictionary:
 	var result: Dictionary = {
 		"poise_broken": false,
+		"shocked": false,
 		"phase2_now": false,
 		"defeated": false,
 	}
@@ -118,13 +175,29 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float) -> Diction
 		return result
 	hp = maxf(0.0, hp - amount)
 	hit_flash_frames = 5
+	hit_recoil = 1.0 if hit_zone == "head" else 0.55
+	recoil_zone = hit_zone
+
+	if hit_zone == "head" and state != State.STAGGERED:
+		shock_buildup += 38.0
+
 	if state == State.STAGGERED:
-		velocity.x = knock_x * 0.35
+		velocity.x = knock_x * 0.28
 	else:
-		velocity.x = knock_x * 0.14
+		velocity.x = knock_x * 0.09
 		poise = maxf(0.0, poise - poise_amount)
-		poise_regen_delay = 180
-		if poise <= 0.0 and hp > 0.0:
+		poise_regen_delay = 190
+		if shock_buildup >= 100.0 and hp > 0.0:
+			shock_buildup = 0.0
+			state = State.STAGGERED
+			state_frame = 0
+			active_telegraph = ""
+			poise = 0.0
+			result["shocked"] = true
+			result["poise_broken"] = true
+			boss_shocked.emit()
+			boss_poise_broken.emit()
+		elif poise <= 0.0 and hp > 0.0:
 			state = State.STAGGERED
 			state_frame = 0
 			active_telegraph = ""
@@ -153,9 +226,9 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float) -> Diction
 
 func on_parried() -> void:
 	active_telegraph = ""
-	poise = maxf(0.0, poise - 38.0)
-	poise_regen_delay = 180
-	velocity.x = -float(facing) * 110.0
+	poise = maxf(0.0, poise - 42.0)
+	poise_regen_delay = 190
+	velocity.x = -float(facing) * 85.0
 	if poise <= 0.0:
 		state = State.STAGGERED
 		state_frame = 0
@@ -163,7 +236,7 @@ func on_parried() -> void:
 	else:
 		state = State.RECOVER
 		state_frame = 0
-		recover_frames = 44
+		recover_frames = 46
 
 func skip_intro() -> void:
 	if state == State.INTRO:
@@ -184,15 +257,19 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 		burn_visual_timer = maxf(0.0, burn_visual_timer - dt)
 	if _swing_smear_timer > 0.0:
 		_swing_smear_timer = maxf(0.0, _swing_smear_timer - dt)
+	hit_recoil = maxf(0.0, hit_recoil - dt * 5.0)
+	shock_buildup = maxf(0.0, shock_buildup - dt * 4.0)
 
 	if poise_regen_delay > 0:
 		poise_regen_delay -= 1
 	elif state != State.STAGGERED and state != State.DEAD:
-		poise = minf(max_poise, poise + 12.0 * dt)
+		poise = minf(max_poise, poise + 11.0 * dt)
 
 	state_frame += 1
 	var dist_x: float = player_pos.x - position.x
 	var abs_dx: float = absf(dist_x)
+	var target_pose: SkeletonRig.Pose = _poses["idle"]
+	var blend_speed: float = 0.22
 
 	match state:
 		State.INTRO:
@@ -204,172 +281,206 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 			facing = 1 if dist_x >= 0.0 else -1
 			velocity.x = lerpf(velocity.x, 0.0, 0.25)
 			if state_frame >= _scaled_frames(18):
-				_choose_next_attack(abs_dx, player_pos.x)
+				_choose_next_attack(abs_dx)
 		State.APPROACH:
 			facing = 1 if dist_x >= 0.0 else -1
-			var move_spd: float = (92.0 if phase == 1 else 116.0) * speed_mult * (0.82 if is_chilled() else 1.0)
-			if abs_dx > 88.0:
-				velocity.x = lerpf(velocity.x, float(facing) * move_spd, 0.22)
-				if state_frame > _scaled_frames(52):
-					_choose_next_attack(abs_dx, player_pos.x)
+			var move_spd: float = (62.0 if phase == 1 else 78.0) * speed_mult * (0.82 if is_chilled() else 1.0)
+			if abs_dx > 118.0:
+				velocity.x = lerpf(velocity.x, float(facing) * move_spd, 0.20)
+				var stride_idx: int = int(_anim_time * 3.2) % 2
+				target_pose = _poses["walk_a"] if stride_idx == 0 else _poses["walk_b"]
+				_step_tick += 1
+				if _step_tick >= 26:
+					_step_tick = 0
+					boss_footstep.emit(position.x)
+				if state_frame > _scaled_frames(58):
+					_choose_next_attack(abs_dx)
 			else:
 				velocity.x *= 0.65
-				_choose_next_attack(abs_dx, player_pos.x)
-		State.COMBO_1:
-			var s1: int = _scaled_frames(18)
+				_choose_next_attack(abs_dx)
+		State.COMBO_1_HIGH:
+			# HIGH HORIZONTAL CLEAVE — duck/roll underneath or parry Gold!
+			var s1: int = _scaled_frames(22)
 			if state_frame == 1:
 				facing = 1 if dist_x >= 0.0 else -1
 				active_telegraph = "gold"
 				_attack_emitted = false
-				boss_telegraph.emit("gold", position + Vector2(float(facing) * 24.0, -48.0))
+				boss_telegraph.emit("gold", position + Vector2(float(facing) * 44.0, -86.0))
+			if state_frame < s1:
+				target_pose = _poses["hi_wind"]
+			else:
+				target_pose = _poses["hi_strike"]
+				blend_speed = 0.62
 			if state_frame == s1 - 2:
-				velocity.x = float(facing) * 145.0
+				velocity.x = float(facing) * 105.0
 			if state_frame == s1 and not _attack_emitted:
 				_attack_emitted = true
 				active_telegraph = ""
-				_swing_smear_type = "slash"
-				_swing_smear_timer = 0.14
-				var box: Rect2 = Rect2(position.x + (4.0 if facing > 0 else -70.0), position.y - 52.0, 66.0, 38.0)
-				boss_attack_hitbox.emit(box, base_damage * 0.85, "gold", "combo", Vector2(float(facing) * 115.0, -40.0))
-			if state_frame >= s1 + 12:
-				state = State.COMBO_2
+				_swing_smear_type = "high"
+				_swing_smear_timer = 0.16
+				_emit_bone_strike("weapon", base_damage * 0.88, "gold", "high", "combo", Vector2(float(facing) * 135.0, -45.0), false)
+			if state_frame >= s1 + 16:
+				state = State.COMBO_2_MID
 				state_frame = 0
 			velocity.x = lerpf(velocity.x, 0.0, 0.18)
-		State.COMBO_2:
-			var s2: int = _scaled_frames(16)
+		State.COMBO_2_MID:
+			var s2: int = _scaled_frames(20)
 			if state_frame == 1:
 				facing = 1 if dist_x >= 0.0 else -1
 				active_telegraph = "gold"
 				_attack_emitted = false
-				boss_telegraph.emit("gold", position + Vector2(float(facing) * 26.0, -44.0))
+				boss_telegraph.emit("gold", position + Vector2(float(facing) * 42.0, -68.0))
+			if state_frame < s2:
+				target_pose = _poses["mid_wind"]
+			else:
+				target_pose = _poses["mid_strike"]
+				blend_speed = 0.60
 			if state_frame == s2 - 2:
-				velocity.x = float(facing) * 160.0
+				velocity.x = float(facing) * 115.0
 			if state_frame == s2 and not _attack_emitted:
 				_attack_emitted = true
 				active_telegraph = ""
-				_swing_smear_type = "backswing"
-				_swing_smear_timer = 0.14
-				var box2: Rect2 = Rect2(position.x + (6.0 if facing > 0 else -74.0), position.y - 50.0, 68.0, 36.0)
-				boss_attack_hitbox.emit(box2, base_damage * 0.95, "gold", "combo", Vector2(float(facing) * 125.0, -50.0))
-			if state_frame >= s2 + 12:
+				_swing_smear_type = "mid"
+				_swing_smear_timer = 0.16
+				_emit_bone_strike("weapon", base_damage * 0.96, "gold", "mid", "combo", Vector2(float(facing) * 145.0, -55.0), false)
+			if state_frame >= s2 + 16:
 				state = State.COMBO_3_DELAYED
 				state_frame = 0
 			velocity.x = lerpf(velocity.x, 0.0, 0.18)
 		State.COMBO_3_DELAYED:
-			# SIGNATURE SOULS TRAP: delayed crimson overhead that punishes panic rolls!
-			var s3: int = _scaled_frames(38 if phase == 1 else 32)
+			# SIGNATURE SOULS DELAYED OVERHEAD
+			var s3: int = _scaled_frames(42 if phase == 1 else 36)
 			if state_frame == 1:
 				facing = 1 if dist_x >= 0.0 else -1
 				active_telegraph = "crimson"
 				_attack_emitted = false
-				boss_telegraph.emit("crimson", position + Vector2(0.0, -74.0))
+				boss_telegraph.emit("crimson", position + Vector2(0.0, -132.0))
+			if state_frame < s3:
+				target_pose = _poses["ov_wind"]
+			else:
+				target_pose = _poses["ov_slam"]
+				blend_speed = 0.72
 			if state_frame == s3 - 4:
-				velocity.x = float(facing) * 135.0
+				velocity.x = float(facing) * 95.0
 			if state_frame == s3 and not _attack_emitted:
 				_attack_emitted = true
 				active_telegraph = ""
 				_swing_smear_type = "overhead"
-				_swing_smear_timer = 0.22
-				var slam_x: float = position.x + float(facing) * 44.0
-				var box3: Rect2 = Rect2(position.x + (-10.0 if facing > 0 else -82.0), position.y - 68.0, 92.0, 68.0)
-				boss_attack_hitbox.emit(box3, base_damage * 1.48, "crimson", "delayed_overhead", Vector2(float(facing) * 175.0, -105.0))
-				boss_floor_slam.emit(slam_x, 42.0, 175.0, 155.0, phase == 2, facing)
-			if state_frame >= s3 + 22:
+				_swing_smear_timer = 0.24
+				_emit_bone_strike("weapon", base_damage * 1.45, "crimson", "high", "delayed_overhead", Vector2(float(facing) * 190.0, -130.0), true)
+				boss_floor_slam.emit(position.x + float(facing) * 76.0, 48.0, 185.0, 165.0, phase == 2, facing)
+			if state_frame >= s3 + 26:
 				state = State.RECOVER
 				state_frame = 0
-				recover_frames = _scaled_frames(34)
+				recover_frames = _scaled_frames(38)
 			velocity.x = lerpf(velocity.x, 0.0, 0.20)
-		State.LUNGE_THRUST:
-			var st: int = _scaled_frames(22)
-			if state_frame == 1:
-				facing = 1 if dist_x >= 0.0 else -1
-				active_telegraph = "gold"
-				_attack_emitted = false
-				velocity.x = -float(facing) * 90.0
-				boss_telegraph.emit("gold", position + Vector2(float(facing) * 28.0, -34.0))
-			if state_frame == st - 3:
-				velocity.x = float(facing) * 320.0
-			if state_frame == st and not _attack_emitted:
-				_attack_emitted = true
-				active_telegraph = ""
-				_swing_smear_type = "thrust"
-				_swing_smear_timer = 0.16
-				var boxt: Rect2 = Rect2(position.x + (4.0 if facing > 0 else -88.0), position.y - 42.0, 84.0, 26.0)
-				boss_attack_hitbox.emit(boxt, base_damage * 1.15, "gold", "thrust", Vector2(float(facing) * 165.0, -45.0))
-			if state_frame >= st + 18:
-				state = State.RECOVER
-				state_frame = 0
-				recover_frames = _scaled_frames(28)
-			velocity.x = lerpf(velocity.x, 0.0, 0.14)
-		State.LOW_SWEEP:
-			var sl: int = _scaled_frames(20)
-			if state_frame == 1:
-				facing = 1 if dist_x >= 0.0 else -1
-				active_telegraph = "cyan"
-				_attack_emitted = false
-				boss_telegraph.emit("cyan", position + Vector2(float(facing) * 20.0, -14.0))
-			if state_frame == sl - 2:
-				velocity.x = float(facing) * 185.0
-			if state_frame == sl and not _attack_emitted:
-				_attack_emitted = true
-				active_telegraph = ""
-				_swing_smear_type = "sweep"
-				_swing_smear_timer = 0.16
-				var boxl: Rect2 = Rect2(position.x + (-10.0 if facing > 0 else -88.0), position.y - 20.0, 98.0, 20.0)
-				boss_attack_hitbox.emit(boxl, base_damage * 1.0, "cyan", "low_sweep", Vector2(float(facing) * 130.0, -90.0))
-				boss_floor_slam.emit(position.x + float(facing) * 34.0, 28.0, 125.0, 160.0, false, facing)
-			if state_frame >= sl + 16:
-				state = State.RECOVER
-				state_frame = 0
-				recover_frames = _scaled_frames(24)
-			velocity.x = lerpf(velocity.x, 0.0, 0.16)
-		State.LEAP_SLAM:
-			var prep: int = _scaled_frames(18)
+		State.TITAN_CHARGE:
+			# SF2 TITAN SHOULDER / HEADBUTT RUSH — Roll through ↘ or flip over ↗!
+			var sc: int = _scaled_frames(24)
 			if state_frame == 1:
 				facing = 1 if dist_x >= 0.0 else -1
 				active_telegraph = "crimson"
 				_attack_emitted = false
-				_leap_target_x = clampf(player_pos.x, LEFT_X + 18.0, RIGHT_X - 18.0)
-				boss_telegraph.emit("crimson", position + Vector2(0.0, -76.0))
-			elif state_frame == prep:
-				velocity.y = -390.0
-				velocity.x = (_leap_target_x - position.x) * 1.55
-			elif state_frame > prep and position.y >= FLOOR_Y - 1.0 and not _attack_emitted:
+				boss_telegraph.emit("crimson", position + Vector2(float(facing) * 28.0, -82.0))
+			if state_frame < sc:
+				target_pose = _poses["charge_wind"]
+			else:
+				target_pose = _poses["charge_hit"]
+				blend_speed = 0.65
+			if state_frame == sc - 2:
+				velocity.x = float(facing) * 295.0
+				boss_footstep.emit(position.x)
+			if state_frame >= sc and state_frame <= sc + 12 and not _attack_emitted:
 				_attack_emitted = true
 				active_telegraph = ""
-				_swing_smear_type = "overhead"
-				_swing_smear_timer = 0.24
-				var boxs: Rect2 = Rect2(position.x - 56.0, position.y - 44.0, 112.0, 44.0)
-				boss_attack_hitbox.emit(boxs, base_damage * 1.38, "crimson", "leap_slam", Vector2(float(facing) * 170.0, -110.0))
-				boss_floor_slam.emit(position.x, 60.0, 210.0, 210.0, true, -1)
-				boss_floor_slam.emit(position.x, 60.0, 210.0, 210.0, true, 1)
+				_emit_bone_strike("shoulder", base_damage * 1.15, "crimson", "mid", "titan_charge", Vector2(float(facing) * 215.0, -120.0), true)
+			if state_frame >= sc + 24:
 				state = State.RECOVER
 				state_frame = 0
-				recover_frames = _scaled_frames(38)
+				recover_frames = _scaled_frames(32)
+			velocity.x = lerpf(velocity.x, 0.0, 0.14)
+		State.LOW_SWEEP:
+			var sl: int = _scaled_frames(24)
+			if state_frame == 1:
+				facing = 1 if dist_x >= 0.0 else -1
+				active_telegraph = "cyan"
+				_attack_emitted = false
+				boss_telegraph.emit("cyan", position + Vector2(float(facing) * 38.0, -18.0))
+			if state_frame < sl:
+				target_pose = _poses["lo_wind"]
+			else:
+				target_pose = _poses["lo_strike"]
+				blend_speed = 0.62
+			if state_frame == sl - 2:
+				velocity.x = float(facing) * 145.0
+			if state_frame == sl and not _attack_emitted:
+				_attack_emitted = true
+				active_telegraph = ""
+				_swing_smear_type = "sweep"
+				_swing_smear_timer = 0.18
+				_emit_bone_strike("weapon", base_damage * 0.98, "cyan", "low", "low_sweep", Vector2(float(facing) * 135.0, -105.0), true)
+				boss_floor_slam.emit(position.x + float(facing) * 56.0, 32.0, 125.0, 150.0, false, facing)
+			if state_frame >= sl + 18:
+				state = State.RECOVER
+				state_frame = 0
+				recover_frames = _scaled_frames(28)
+			velocity.x = lerpf(velocity.x, 0.0, 0.16)
+		State.LEAP_SLAM:
+			var prep: int = _scaled_frames(20)
+			if state_frame == 1:
+				facing = 1 if dist_x >= 0.0 else -1
+				active_telegraph = "crimson"
+				_attack_emitted = false
+				_leap_target_x = clampf(player_pos.x, LEFT_X + 24.0, RIGHT_X - 24.0)
+				boss_telegraph.emit("crimson", position + Vector2(0.0, -132.0))
+				target_pose = _poses["ov_wind"]
+			elif state_frame < prep:
+				target_pose = _poses["charge_wind"]
+			elif state_frame == prep:
+				velocity.y = -370.0
+				velocity.x = (_leap_target_x - position.x) * 1.45
+			elif state_frame > prep:
+				target_pose = _poses["ov_slam"]
+				if position.y >= FLOOR_Y - 1.0 and not _attack_emitted:
+					_attack_emitted = true
+					active_telegraph = ""
+					_swing_smear_type = "overhead"
+					_swing_smear_timer = 0.25
+					_emit_bone_strike("weapon", base_damage * 1.38, "crimson", "high", "leap_slam", Vector2(float(facing) * 185.0, -125.0), true)
+					boss_floor_slam.emit(position.x, 68.0, 210.0, 200.0, true, -1)
+					boss_floor_slam.emit(position.x, 68.0, 210.0, 200.0, true, 1)
+					state = State.RECOVER
+					state_frame = 0
+					recover_frames = _scaled_frames(42)
 		State.RECOVER:
+			target_pose = _poses["idle"]
 			velocity.x = lerpf(velocity.x, 0.0, 0.22)
 			if state_frame >= recover_frames:
 				state = State.APPROACH
 				state_frame = 0
 		State.STAGGERED:
+			target_pose = _poses["kneel"]
+			blend_speed = 0.28
 			velocity.x = lerpf(velocity.x, 0.0, 0.24)
 			if state_frame == 1:
-				boss_sand_shed.emit(position + Vector2(0.0, -40.0), 65, Vector2(0.0, -1.0), 40.0, 160.0)
-			if state_frame >= 132:
+				boss_sand_shed.emit(position + Vector2(0.0, -68.0), 55, Vector2(0.0, -1.0), 40.0, 150.0)
+			if state_frame >= 145:
 				poise = max_poise
 				state = State.APPROACH
 				state_frame = 0
 		State.PHASE2_ROAR:
+			target_pose = _poses["roar"]
 			velocity.x = 0.0
 			if state_frame == 24:
-				boss_sand_shed.emit(position + Vector2(0.0, -38.0), 140, Vector2(0.0, -1.0), 75.0, 240.0)
-				boss_floor_slam.emit(position.x, 76.0, 220.0, 230.0, true, -1)
-				boss_floor_slam.emit(position.x, 76.0, 220.0, 230.0, true, 1)
+				boss_sand_shed.emit(position + Vector2(0.0, -78.0), 85, Vector2(0.0, -1.0), 75.0, 220.0)
+				boss_floor_slam.emit(position.x, 76.0, 215.0, 215.0, true, -1)
+				boss_floor_slam.emit(position.x, 76.0, 215.0, 215.0, true, 1)
 			if state_frame >= 55:
 				active_telegraph = ""
 				state = State.APPROACH
 				state_frame = 0
 		State.DEAD:
+			target_pose = _poses["kneel"]
 			velocity.x = 0.0
 
 	velocity.y += GRAVITY * dt
@@ -379,178 +490,83 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 		position.y = FLOOR_Y
 		velocity.y = 0.0
 
+	_current_pose = SkeletonRig.lerp_pose(_current_pose, target_pose, blend_speed)
+	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, WEAPON_LEN, hit_recoil, recoil_zone)
 	queue_redraw()
 
-func _choose_next_attack(abs_dx: float, _player_x: float) -> void:
+func _emit_bone_strike(limb: String, dmg: float, telegraph: String, zone_type: String, cause_id: String, knock_vec: Vector2, knockdown: bool) -> void:
+	_current_pose = SkeletonRig.lerp_pose(_current_pose, _poses["hi_strike"] if limb == "weapon" and zone_type == "high" else _current_pose, 0.5)
+	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, WEAPON_LEN, 0.0, "")
+	var seg: Dictionary = SkeletonRig.get_strike_segment(_joints, position, limb, SCALE_H * 0.55)
+	boss_strike_segment.emit(seg["a"] as Vector2, seg["b"] as Vector2, float(seg["radius"]), dmg, telegraph, zone_type, cause_id, knock_vec, knockdown)
+
+func _choose_next_attack(abs_dx: float) -> void:
 	_pattern_index += 1
-	if phase == 2 and abs_dx > 135.0 and _pattern_index % 2 == 0:
+	if phase == 2 and abs_dx > 160.0 and _pattern_index % 2 == 0:
 		state = State.LEAP_SLAM
-	elif abs_dx > 120.0:
-		state = State.LUNGE_THRUST
+	elif abs_dx > 155.0:
+		state = State.TITAN_CHARGE
 	else:
 		var pick: int = _pattern_index % 4
 		if pick == 0:
-			state = State.COMBO_1
+			state = State.COMBO_1_HIGH
 		elif pick == 1:
 			state = State.LOW_SWEEP
 		elif pick == 2:
-			state = State.LEAP_SLAM if phase == 2 else State.LUNGE_THRUST
+			state = State.TITAN_CHARGE
 		else:
-			state = State.COMBO_1
+			state = State.COMBO_1_HIGH
 	state_frame = 0
 
 func _draw() -> void:
-	if state == State.DEAD:
+	if state == State.DEAD or _joints.is_empty():
 		return
 
-	var flash: bool = hit_flash_frames > 0
-	var f: float = float(facing)
 	var hp_ratio: float = clampf(hp / maxf(1.0, max_hp), 0.0, 1.0)
-	var kneel: float = 13.0 if state == State.STAGGERED else 0.0
-	var crouch: float = 7.0 if (state == State.LOW_SWEEP and state_frame < 24) else 0.0
-	var bob: float = sin(_anim_time * (5.2 if phase == 2 else 3.4)) * 1.5 + kneel + crouch
+	SkeletonRig.draw_fighter_rig(self, _joints, {
+		"scale_h": SCALE_H,
+		"facing": facing,
+		"flash": hit_flash_frames > 0,
+		"is_boss": true,
+		"phase": phase,
+		"hp_ratio": hp_ratio,
+		"chilled": is_chilled(),
+		"anim_time": _anim_time,
+	})
 
-	# Contact shadow
-	var shadow_pts: PackedVector2Array = PackedVector2Array()
-	for i: int in range(14):
-		var a: float = TAU * float(i) / 14.0
-		shadow_pts.append(Vector2(cos(a) * 24.0, sin(a) * 5.0))
-	draw_colored_polygon(shadow_pts, Color(0.0, 0.0, 0.0, 0.5))
-
-	# Erosion palette: outer rust peels open to reveal inner furnace core!
-	var rust_dark: Color = Color(0.28, 0.14, 0.12)
-	var rust_mid: Color = Color(0.49, 0.22, 0.16)
-	var iron_trim: Color = Color(0.36, 0.34, 0.34)
-	var core_glow: Color = Color(1.0, 0.44 + 0.18 * sin(_anim_time * 12.0), 0.12)
-	if is_chilled():
-		rust_mid = rust_mid.lerp(Color(0.38, 0.78, 0.96), 0.45)
-		iron_trim = iron_trim.lerp(Color(0.55, 0.92, 1.0), 0.45)
-	if flash:
-		rust_dark = Color.WHITE
-		rust_mid = Color.WHITE
-		iron_trim = Color.WHITE
-
-	# Phase 2 heat aura behind boss
-	if phase == 2:
-		draw_circle(Vector2(0.0, -34.0 + bob), 30.0 + sin(_anim_time * 14.0) * 3.0, Color(1.0, 0.34, 0.08, 0.16))
-
-	# Tattered war-tabard
-	var tabard: PackedVector2Array = PackedVector2Array([
-		Vector2(-12.0, -24.0 + bob),
-		Vector2(12.0, -24.0 + bob),
-		Vector2(15.0 + sin(_anim_time * 6.0) * 2.0, -2.0),
-		Vector2(-15.0 + sin(_anim_time * 6.0) * 2.0, -2.0),
-	])
-	draw_colored_polygon(tabard, Color(0.20, 0.09, 0.09) if not flash else Color.WHITE)
-
-	# Heavy armored greaves
-	draw_rect(Rect2(-12.0, -20.0 + bob * 0.6, 8.0, 20.0 - bob * 0.6), rust_dark)
-	draw_rect(Rect2(4.0, -20.0 + bob * 0.6, 8.0, 20.0 - bob * 0.6), rust_dark)
-
-	# Inner glowing furnace torso (exposed more as HP drops!)
-	draw_rect(Rect2(-14.0, -48.0 + bob, 28.0, 26.0), Color(0.16, 0.08, 0.06))
-	if hp_ratio < 0.85 or phase == 2:
-		draw_rect(Rect2(-9.0, -44.0 + bob, 18.0, 18.0), Color(core_glow.r, core_glow.g, core_glow.b, 0.85 if phase == 2 else 0.55))
-
-	# Outer destructible rust armor plates (progressively erode off!)
-	if hp_ratio > 0.22:
-		draw_rect(Rect2(-15.0, -49.0 + bob, 30.0, 11.0), rust_mid) # upper chest
-	if hp_ratio > 0.45:
-		draw_rect(Rect2(-13.0, -37.0 + bob, 12.0, 12.0), rust_mid) # left plate
-	if hp_ratio > 0.65:
-		draw_rect(Rect2(1.0, -37.0 + bob, 12.0, 12.0), rust_mid) # right plate
-	if hp_ratio > 0.30:
-		# Left & right heavy pauldrons
-		draw_rect(Rect2(-22.0, -52.0 + bob, 12.0, 14.0), iron_trim)
-		draw_rect(Rect2(10.0, -52.0 + bob, 12.0, 14.0), iron_trim)
-	if hp_ratio <= 0.55:
-		# Glowing furnace cracks across chest
-		draw_line(Vector2(-10.0, -44.0 + bob), Vector2(4.0, -34.0 + bob), core_glow, 2.0)
-		draw_line(Vector2(10.0, -42.0 + bob), Vector2(-3.0, -28.0 + bob), core_glow, 2.0)
-
-	# Horned Greathelm
-	draw_rect(Rect2(-9.0, -64.0 + bob, 18.0, 16.0), rust_mid)
-	draw_rect(Rect2(-9.0, -64.0 + bob, 18.0, 4.0), iron_trim)
-	# Curved iron horns
-	draw_line(Vector2(-9.0, -60.0 + bob), Vector2(-17.0, -72.0 + bob), iron_trim, 3.5)
-	draw_line(Vector2(9.0, -60.0 + bob), Vector2(17.0, -72.0 + bob), iron_trim, 3.5)
-	# Blazing visor slit
-	draw_rect(Rect2(-6.0 if facing < 0 else -1.0, -57.0 + bob, 7.0, 2.8), Color(1.0, 0.72, 0.24) if phase == 1 else Color(1.0, 0.28, 0.14))
-
-	# Massive Rust Greatsword positioning by state
-	var grip: Vector2 = Vector2(f * 13.0, -38.0 + bob)
-	var blade_ang: float = -f * 0.45
-	if state == State.COMBO_3_DELAYED and state_frame < _scaled_frames(38 if phase == 1 else 32):
-		# Raised high in menacing delayed hold
-		grip = Vector2(f * 4.0, -56.0 + bob)
-		blade_ang = -PI * 0.5 - f * 0.35
-	elif state == State.COMBO_3_DELAYED or state == State.LEAP_SLAM:
-		blade_ang = PI * 0.25 if facing > 0 else PI * 0.75
-	elif state == State.LOW_SWEEP:
-		grip = Vector2(f * 10.0, -14.0 + bob)
-		blade_ang = 0.08 if facing > 0 else PI - 0.08
-	elif state == State.LUNGE_THRUST:
-		blade_ang = 0.0 if facing > 0 else PI
-	elif state == State.STAGGERED:
-		blade_ang = 1.15 if facing > 0 else PI - 1.15
-	else:
-		blade_ang = (-0.55 if facing > 0 else PI + 0.55)
-
-	var blade_dir: Vector2 = Vector2(cos(blade_ang), sin(blade_ang))
-	var perp: Vector2 = Vector2(-blade_dir.y, blade_dir.x) * 4.5
-	var tip: Vector2 = grip + blade_dir * 54.0
-	var blade_col: Color = Color(0.56, 0.32, 0.24) if phase == 1 else Color(1.0, 0.46, 0.16)
-	if flash:
-		blade_col = Color.WHITE
-	var poly: PackedVector2Array = PackedVector2Array([
-		grip + perp,
-		tip + perp * 0.72,
-		tip + blade_dir * 8.0,
-		tip - perp * 0.72,
-		grip - perp,
-	])
-	draw_colored_polygon(poly, blade_col)
-	# Heavy iron crossguard & pommel
-	var guard_col: Color = Color(0.32, 0.28, 0.26) if not flash else Color.WHITE
-	draw_line(grip + perp * 2.2, grip - perp * 2.2, guard_col, 3.0)
-	draw_line(grip, grip - blade_dir * 10.0, guard_col, 2.5)
-	draw_circle(grip - blade_dir * 11.0, 2.4, Color(0.68, 0.50, 0.26) if not flash else Color.WHITE)
-	if phase == 2 and not flash:
-		draw_line(grip, tip, Color(1.0, 0.88, 0.35, 0.9), 2.2)
-
-	# Swing smear VFX
+	var f: float = float(facing)
+	# Heavy swing smear VFX
 	if _swing_smear_timer > 0.0:
-		var sa: float = clampf(_swing_smear_timer / 0.22, 0.0, 1.0)
-		var sc: Color = Color(1.0, 0.38, 0.14, sa * 0.85) if _swing_smear_type == "overhead" else (Color(0.28, 0.90, 1.0, sa * 0.85) if _swing_smear_type == "sweep" else Color(1.0, 0.84, 0.34, sa * 0.85))
+		var sa: float = clampf(_swing_smear_timer / 0.24, 0.0, 1.0)
+		var sc: Color = Color(1.0, 0.36, 0.14, sa * 0.85) if _swing_smear_type == "overhead" else (Color(0.28, 0.90, 1.0, sa * 0.85) if _swing_smear_type == "sweep" else Color(1.0, 0.86, 0.34, sa * 0.82))
 		if _swing_smear_type == "overhead":
-			draw_arc(Vector2(f * 14.0, -34.0), 56.0, -PI * 0.65, 0.45, 18, sc, 9.0 * sa)
+			draw_arc(Vector2(f * 20.0, -68.0), 96.0, -PI * 0.6, 0.45, 20, sc, 11.0 * sa)
 		elif _swing_smear_type == "sweep":
-			draw_line(Vector2(f * 4.0, -10.0), Vector2(f * 84.0, -10.0), sc, 8.0 * sa)
-		elif _swing_smear_type == "thrust":
-			draw_line(Vector2(f * 8.0, -32.0), Vector2(f * 88.0, -32.0), sc, 7.0 * sa)
+			draw_line(Vector2(f * 10.0, -14.0), Vector2(f * 124.0, -14.0), sc, 9.0 * sa)
 		else:
-			draw_arc(Vector2(f * 12.0, -34.0), 46.0, -0.9, 0.9, 14, sc, 6.5 * sa)
+			draw_line(Vector2(f * 12.0, -70.0), Vector2(f * 116.0, -70.0), sc, 8.0 * sa)
 
-	# UNIVERSAL TELEGRAPH SPARKS (instant readability!)
+	# Universal Gold / Crimson / Cyan Telegraph Sparks
 	if active_telegraph != "":
 		var pulse: float = 0.72 + 0.28 * sin(_anim_time * 36.0)
-		var t_pos: Vector2 = Vector2(f * 18.0, -52.0 + bob)
+		var head_p: Vector2 = _joints["head"] as Vector2
+		var t_pos: Vector2 = head_p + Vector2(f * 18.0, -14.0)
 		var t_col: Color = Color(1.0, 0.88, 0.24)
 		if active_telegraph == "crimson":
-			t_pos = Vector2(0.0, -76.0 + bob)
+			t_pos = head_p + Vector2(0.0, -24.0)
 			t_col = Color(1.0, 0.16, 0.18)
 		elif active_telegraph == "cyan":
-			t_pos = Vector2(f * 22.0, -14.0 + bob)
+			t_pos = Vector2(f * 36.0, -18.0)
 			t_col = Color(0.24, 0.92, 1.0)
-		var r: float = (13.0 if active_telegraph == "crimson" else 9.0) * pulse
-		draw_line(t_pos + Vector2(-r, 0.0), t_pos + Vector2(r, 0.0), t_col, 2.5)
-		draw_line(t_pos + Vector2(0.0, -r), t_pos + Vector2(0.0, r), t_col, 2.5)
-		draw_circle(t_pos, r * 0.42, Color(1.0, 1.0, 0.92, pulse))
+		var r: float = (15.0 if active_telegraph == "crimson" else 11.0) * pulse
+		draw_line(t_pos + Vector2(-r, 0.0), t_pos + Vector2(r, 0.0), t_col, 2.8)
+		draw_line(t_pos + Vector2(0.0, -r), t_pos + Vector2(0.0, r), t_col, 2.8)
+		draw_circle(t_pos, r * 0.42, Color(1.0, 1.0, 0.94, pulse))
 		draw_arc(t_pos, r * 1.15, 0.0, TAU, 16, Color(t_col.r, t_col.g, t_col.b, 0.65), 1.6)
 
-	# Staggered star crown indicator
+	# Staggered star crown right above his knelt horned helm!
 	if state == State.STAGGERED:
+		var hp_pt: Vector2 = _joints["head"] as Vector2
 		for k: int in range(3):
 			var ka: float = _anim_time * 6.0 + float(k) * (TAU / 3.0)
-			var kp: Vector2 = Vector2(cos(ka) * 14.0, -68.0 + bob + sin(ka) * 4.0)
-			draw_circle(kp, 2.5, Color(1.0, 0.90, 0.30))
+			draw_circle(hp_pt + Vector2(cos(ka) * 18.0, -20.0 + sin(ka) * 5.0), 3.0, Color(1.0, 0.90, 0.30))

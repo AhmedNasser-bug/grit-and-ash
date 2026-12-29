@@ -20,12 +20,12 @@ script = ExtResource("2_sand")
 
 [node name="Player" type="Node2D" parent="."]
 z_index = 4
-position = Vector2(140, 232)
+position = Vector2(132, 236)
 script = ExtResource("3_player")
 
 [node name="VarekBoss" type="Node2D" parent="."]
 z_index = 3
-position = Vector2(345, 232)
+position = Vector2(342, 236)
 script = ExtResource("4_varek")
 
 [node name="UILayer" type="CanvasLayer" parent="."]
