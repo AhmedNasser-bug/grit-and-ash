@@ -21,6 +21,7 @@ const NODE_ICONS: Dictionary = {
 var selected_id: String = "attack_power"
 var _time: float = 0.0
 var _sparks: Array[Dictionary] = []
+var _last_tap_ms: int = -1000
 
 # Normalized positions inside the SkillTreeCanvas rect (scaled smoothly to actual size!)
 var _nodes: Array[Dictionary] = [
@@ -100,6 +101,15 @@ func _process(delta: float) -> void:
 	if visible:
 		queue_redraw()
 
+func select_node(nid: String) -> void:
+	var n: Dictionary = get_node_def(nid)
+	if n.is_empty():
+		return
+	selected_id = nid
+	AudioSynth.play_sfx("ui_click", -4.0, 1.08)
+	node_selected.emit(nid, String(n["kind"]))
+	queue_redraw()
+
 func _gui_input(event: InputEvent) -> void:
 	var hit_pos: Vector2 = Vector2(-999.0, -999.0)
 	if event is InputEventMouseButton:
@@ -112,18 +122,20 @@ func _gui_input(event: InputEvent) -> void:
 			hit_pos = st.position
 	if hit_pos.x < -500.0:
 		return
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _last_tap_ms < 140:
+		accept_event()
+		return
+	_last_tap_ms = now_ms
 	for n: Dictionary in _nodes:
 		var p: Vector2 = _node_pos(n)
 		var r: float = float(n["r"]) + 6.0
 		if hit_pos.distance_to(p) <= r:
 			var nid: String = String(n["id"])
 			var nkind: String = String(n["kind"])
-			if selected_id == nid and _is_node_affordable(n):
-				node_buy_requested.emit(nid, nkind)
-			else:
-				selected_id = nid
-				AudioSynth.play_sfx("ui_click", -4.0, 1.08)
-				node_selected.emit(nid, nkind)
+			selected_id = nid
+			AudioSynth.play_sfx("ui_click", -4.0, 1.08)
+			node_selected.emit(nid, nkind)
 			accept_event()
 			return
 

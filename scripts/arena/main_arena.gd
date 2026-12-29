@@ -775,15 +775,15 @@ func _step_demo_capture() -> void:
 		get_tree().quit()
 
 func _setup_bot_build() -> void:
-	# Represents a skilled Run ~10 build against the 1,400 HP Varek!
+	# Represents a skilled Cycle I Run ~12 build against the 1,400 HP Varek!
 	GameState.reset_save()
 	GameState.selected_cycle = 1
-	GameState.stat_levels["attack_power"] = 7
-	GameState.stat_levels["attack_speed"] = 4
-	GameState.stat_levels["poise_break"] = 4
-	GameState.stat_levels["max_hp"] = 6
-	GameState.stat_levels["stamina"] = 4
-	GameState.stat_levels["sand_yield"] = 3
+	GameState.stat_levels["attack_power"] = 8
+	GameState.stat_levels["attack_speed"] = 5
+	GameState.stat_levels["poise_break"] = 5
+	GameState.stat_levels["max_hp"] = 8
+	GameState.stat_levels["stamina"] = 5
+	GameState.stat_levels["sand_yield"] = 4
 	for mid: String in GameState.unlocked_moves.keys():
 		GameState.unlocked_moves[mid] = true
 	GameState.unlocked_weapons["gauntlets"] = true
@@ -804,14 +804,18 @@ func _step_boss_kill_bot() -> void:
 	if game_phase == Phase.CRUCIBLE:
 		_bot_post_win_frames += 1
 		touch.dir_vec = Vector2.ZERO
-		if _bot_post_win_frames == 55:
+		if _bot_post_win_frames == 35:
+			crucible.demo_select_node("poise_break")
+		elif _bot_post_win_frames == 75:
+			crucible.demo_buy_selected()
+		elif _bot_post_win_frames == 115:
 			crucible.show_tab("armory")
-		elif _bot_post_win_frames >= 95:
+		elif _bot_post_win_frames >= 165:
 			GameState.reset_save()
 			get_tree().quit()
 		return
 
-	if game_phase != Phase.FIGHT or _bot_frame < 46:
+	if game_phase != Phase.FIGHT or _bot_frame < 45:
 		touch.dir_vec = Vector2.ZERO
 		return
 
@@ -822,17 +826,18 @@ func _step_boss_kill_bot() -> void:
 	var abs_dx: float = absf(dx)
 	var dir_to_boss: float = 1.0 if dx >= 0.0 else -1.0
 	var bot_dir: Vector2 = Vector2.ZERO
+	var low_hp: bool = player.hp < player.max_hp * 0.35
 
-	if varek.active_telegraph == "gold" and abs_dx < 118.0 and varek.state_frame >= 8:
+	if varek.active_telegraph == "gold" and abs_dx < 118.0 and varek.state_frame >= (6 if low_hp else 8):
 		player.queue_buffered_action("parry")
 		touch.dir_vec = Vector2.ZERO
 		return
-	elif varek.active_telegraph == "crimson" and abs_dx < 130.0 and varek.state_frame >= 12:
-		touch.dir_vec = Vector2(dir_to_boss, 1.0)
+	elif varek.active_telegraph == "crimson" and abs_dx < 134.0 and varek.state_frame >= (10 if low_hp else 12):
+		touch.dir_vec = Vector2(-dir_to_boss if low_hp else dir_to_boss, 1.0)
 		return
-	elif varek.active_telegraph == "cyan" and abs_dx < 128.0 and varek.state_frame >= 8:
+	elif varek.active_telegraph == "cyan" and abs_dx < 130.0 and varek.state_frame >= (6 if low_hp else 8):
 		touch.dir_vec = Vector2(dir_to_boss, -1.0)
-		if not player.on_ground:
+		if not player.on_ground and not low_hp:
 			player.queue_buffered_action("weapon")
 		return
 

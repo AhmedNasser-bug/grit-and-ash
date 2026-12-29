@@ -11,6 +11,7 @@ const TEX_CRYO: Texture2D = preload("res://assets/ui_icons/cryo.png")
 
 var weapon_id: String = "gauntlets"
 var _time: float = 0.0
+var _last_tap_ms: int = -1000
 
 var _buy_rect: Rect2 = Rect2()
 var _pyre_rect: Rect2 = Rect2()
@@ -43,6 +44,11 @@ func _gui_input(event: InputEvent) -> void:
 			pos = st.position
 	if pos.x < -500.0:
 		return
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - _last_tap_ms < 140:
+		accept_event()
+		return
+	_last_tap_ms = now_ms
 
 	if GameState.has_weapon(weapon_id):
 		if _pyre_rect.has_point(pos) and GameState.has_enchant("pyre"):
@@ -53,7 +59,7 @@ func _gui_input(event: InputEvent) -> void:
 			enchant_clicked.emit(weapon_id, "cryo")
 			accept_event()
 			return
-	if _buy_rect.has_point(pos) or pos.y < size.y * 0.72:
+	if _buy_rect.has_point(pos):
 		action_clicked.emit(weapon_id)
 		accept_event()
 

@@ -150,11 +150,6 @@ func _build_ui() -> void:
 		_selected_node_kind = nkind
 		_refresh_node_inspector()
 	)
-	_skill_tree.node_buy_requested.connect(func(nid: String, nkind: String) -> void:
-		_selected_node_id = nid
-		_selected_node_kind = nkind
-		_buy_selected_node()
-	)
 	_tree_page.add_child(_skill_tree)
 
 	var inspector: PanelContainer = PanelContainer.new()
@@ -291,6 +286,13 @@ func _build_ui() -> void:
 		rematch_requested.emit()
 	)
 	footer.add_child(_rematch_btn)
+
+func demo_select_node(nid: String) -> void:
+	if _skill_tree != null:
+		_skill_tree.select_node(nid)
+
+func demo_buy_selected() -> void:
+	_buy_selected_node()
 
 func _buy_selected_node() -> void:
 	var ok: bool = false

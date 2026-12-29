@@ -207,6 +207,46 @@ func crucible_check(arena: Node2D) -> void:
 	cruc.call("show_tab", "armory")
 	cruc.call("show_tab", "mastery")
 	_assert(cruc.visible and not tc.visible, "Crucible opens cleanly and hides touch HUD")
+	# Regression test: SkillTreeCanvas tap+emulated-mouse double-fire MUST only select, never buy!
+	var gs: Node = root.get_node("GameState")
+	gs.call("reset_save")
+	gs.call("add_sand", 500.0)
+	var sand_before: float = float(gs.get("sand"))
+	cruc.call("show_tab", "tree")
+	var st_canvas: Control = cruc.get("_skill_tree") as Control
+	st_canvas.size = Vector2(360.0, 140.0)
+	st_canvas.set("_last_tap_ms", -1000)
+	var hp_def: Dictionary = st_canvas.call("get_node_def", "max_hp") as Dictionary
+	var hp_pos: Vector2 = st_canvas.call("_node_pos", hp_def) as Vector2
+	var ev_touch: InputEventScreenTouch = InputEventScreenTouch.new()
+	ev_touch.pressed = true
+	ev_touch.position = hp_pos
+	var ev_mouse: InputEventMouseButton = InputEventMouseButton.new()
+	ev_mouse.pressed = true
+	ev_mouse.button_index = MOUSE_BUTTON_LEFT
+	ev_mouse.position = hp_pos
+	st_canvas.call("_gui_input", ev_touch)
+	st_canvas.call("_gui_input", ev_mouse)
+	_assert(String(st_canvas.get("selected_id")) == "max_hp", "SkillTreeCanvas selects node on tap")
+	_assert(int(gs.call("get_stat_level", "max_hp")) == 0 and is_equal_approx(float(gs.get("sand")), sand_before), "SkillTreeCanvas touch+mouse double-fire NEVER auto-buys")
+	# Also verify a second separate tap (after debounce window) still ONLY selects, never buys
+	st_canvas.set("_last_tap_ms", -1000)
+	st_canvas.call("_gui_input", ev_mouse)
+	_assert(int(gs.call("get_stat_level", "max_hp")) == 0 and is_equal_approx(float(gs.get("sand")), sand_before), "Repeated tap on selected SkillTreeCanvas node NEVER buys")
+	# Explicit bottom Forge button DOES buy cleanly
+	cruc.call("_buy_selected_node")
+	_assert(int(gs.call("get_stat_level", "max_hp")) == 1 and float(gs.get("sand")) < sand_before, "Explicit Forge button buys selected node cleanly")
+	# Regression test: WeaponCard artwork tap must NOT buy unowned weapon
+	cruc.call("show_tab", "armory")
+	var wc_sword: Control = cruc.get("_card_sword") as Control
+	wc_sword.size = Vector2(180.0, 120.0)
+	wc_sword.set("_last_tap_ms", -1000)
+	var art_tap: InputEventMouseButton = InputEventMouseButton.new()
+	art_tap.pressed = true
+	art_tap.button_index = MOUSE_BUTTON_LEFT
+	art_tap.position = Vector2(60.0, 40.0)
+	wc_sword.call("_gui_input", art_tap)
+	_assert(not bool(gs.call("has_weapon", "greatsword")), "WeaponCard artwork tap NEVER buys unowned weapon")
 	# Regression test: REMATCH must restore touch fighting HUD after first fight!
 	arena.call("start_new_run")
 	_assert(tc.visible and bool(tc.get("controls_enabled")) and hud_n.visible, "Touch HUD & ArenaHUD restored on REMATCH after first fight")
