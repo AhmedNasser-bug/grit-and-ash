@@ -12,6 +12,8 @@ var aura: float = 0.0
 var total_aura_earned: float = 0.0
 var rebirth_count: int = 0
 var ascension_souls: float = 0.0
+var rebirth_sand_earned: float = 0.0
+var rebirth_boss_clears: int = 0
 
 var attempts: int = 0
 var victories: int = 0
@@ -320,6 +322,7 @@ func add_sand(amount: float) -> void:
 		return
 	sand += amount
 	total_sand_earned += amount
+	rebirth_sand_earned += amount
 	sand_changed.emit(sand)
 
 func spend_sand(amount: float) -> bool:
@@ -592,12 +595,13 @@ func get_combo_max_hits() -> int:
 	return clampi(3 + get_stat_level("combo_depth"), 3, 6)
 
 func get_rebirth_soul_reward() -> float:
-	if highest_boss_cleared < 1 and endless_best_wave < 2 and total_sand_earned < 2500.0:
+	# Requires fresh progress inside the CURRENT Rebirth so it cannot be spammed!
+	var req_sand: float = 2500.0 * pow(1.55, float(rebirth_count))
+	if rebirth_boss_clears < 1 and rebirth_sand_earned < req_sand:
 		return 0.0
-	var from_boss: float = float(highest_boss_cleared) * 2.0
-	var from_wave: float = float(maxi(0, endless_best_wave - 1)) * 1.5
-	var from_sand: float = floorf(sqrt(maxf(0.0, total_sand_earned) / 600.0))
-	return maxf(1.0, floorf(from_boss + from_wave + from_sand))
+	var from_boss: float = float(rebirth_boss_clears) * 2.0
+	var from_sand: float = floorf(sqrt(maxf(0.0, rebirth_sand_earned) / 600.0))
+	return maxf(1.0, floorf(from_boss + from_sand))
 
 func get_rebirth_mult() -> float:
 	return 1.0 + ascension_souls * 0.25
@@ -608,8 +612,10 @@ func perform_rebirth() -> bool:
 		return false
 	ascension_souls += reward
 	rebirth_count += 1
+	rebirth_sand_earned = 0.0
+	rebirth_boss_clears = 0
 	if rebirth_count >= highest_cycle_unlocked:
-		highest_cycle_unlocked = rebirth_count + 1
+		highest_cycle_unlocked = mini(highest_cycle_unlocked + 1, 10)
 	sand = 0.0
 	for k: String in stat_levels.keys():
 		# Keep visual Fighter Evolution rank across Rebirths!
@@ -774,6 +780,7 @@ func select_cycle(cycle: int) -> void:
 
 func record_boss_kill(boss_idx: int) -> void:
 	victories += 1
+	rebirth_boss_clears += 1
 	best_boss_hp_pct = 0.0
 	var b: Dictionary = BossRoster.get_boss(boss_idx)
 	var bid: String = String(b["id"])
@@ -807,6 +814,8 @@ func save_game() -> void:
 		"total_aura_earned": total_aura_earned,
 		"rebirth_count": rebirth_count,
 		"ascension_souls": ascension_souls,
+		"rebirth_sand_earned": rebirth_sand_earned,
+		"rebirth_boss_clears": rebirth_boss_clears,
 		"attempts": attempts,
 		"victories": victories,
 		"highest_cycle_unlocked": highest_cycle_unlocked,
@@ -854,6 +863,8 @@ func load_game() -> void:
 	total_aura_earned = float(d.get("total_aura_earned", 0.0))
 	rebirth_count = int(d.get("rebirth_count", 0))
 	ascension_souls = float(d.get("ascension_souls", 0.0))
+	rebirth_sand_earned = float(d.get("rebirth_sand_earned", 0.0))
+	rebirth_boss_clears = int(d.get("rebirth_boss_clears", 0))
 	attempts = int(d.get("attempts", 0))
 	victories = int(d.get("victories", 0))
 	highest_cycle_unlocked = maxi(1, int(d.get("highest_cycle_unlocked", 1)))
@@ -913,6 +924,8 @@ func reset_save() -> void:
 	total_aura_earned = 0.0
 	rebirth_count = 0
 	ascension_souls = 0.0
+	rebirth_sand_earned = 0.0
+	rebirth_boss_clears = 0
 	attempts = 0
 	victories = 0
 	highest_cycle_unlocked = 1

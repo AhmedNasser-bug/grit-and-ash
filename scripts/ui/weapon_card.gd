@@ -29,6 +29,7 @@ var _rune_rects: Dictionary = {}
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	layout_direction = Control.LAYOUT_DIRECTION_LTR
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	custom_minimum_size = Vector2(118.0, 64.0)

@@ -38,6 +38,7 @@ var _time: float = 0.0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layout_direction = Control.LAYOUT_DIRECTION_LTR
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 
 func set_controls_visible(enabled: bool) -> void:

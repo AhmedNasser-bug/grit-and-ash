@@ -57,6 +57,7 @@ var _rematch_btn: Button
 func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	layout_direction = Control.LAYOUT_DIRECTION_LTR
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	_build_ui()
 	GameState.progression_changed.connect(_refresh_all)
@@ -441,7 +442,7 @@ func _on_reset_pressed() -> void:
 
 func _on_sand_changed(_val: float) -> void:
 	if visible:
-		_sand_lbl.text = "SAND: %s  ·  ★%s  ·  ✦%s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura), GameState.format_num(GameState.ascension_souls)]
+		_sand_lbl.text = "SAND: %s  |  AURA: %s  |  SOULS: %s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura), GameState.format_num(GameState.ascension_souls)]
 
 func _refresh_all() -> void:
 	if not visible:
@@ -454,7 +455,7 @@ func _refresh_all() -> void:
 		_title_lbl.text = "VESSEL FILLED · ATTEMPT #%d" % maxi(1, GameState.attempts)
 		_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.56, 0.34))
 
-	_sand_lbl.text = "SAND: %s  ·  ★%s  ·  ✦%s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura), GameState.format_num(GameState.ascension_souls)]
+	_sand_lbl.text = "SAND: %s  |  AURA: %s  |  SOULS: %s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura), GameState.format_num(GameState.ascension_souls)]
 	_summary_lbl.text = "+%s Sand · %d Parries · Peak %d-Hit · Evo T%d · Rebirth #%d (x%.2f) · Endless W%d" % [
 		GameState.format_num(float(run_summary.get("harvested", 0.0))),
 		int(run_summary.get("parries", 0)),
@@ -498,7 +499,7 @@ func _refresh_all() -> void:
 	var rew: float = GameState.get_rebirth_soul_reward()
 	_rebirth_btn.disabled = rew <= 0.0
 	if not _rebirth_confirm:
-		_rebirth_btn.text = ("REBIRTH +%s✦" % GameState.format_num(rew)) if rew > 0.0 else "REBIRTH (LOCKED)"
+		_rebirth_btn.text = ("REBIRTH +%s" % GameState.format_num(rew)) if rew > 0.0 else "REBIRTH (LOCKED)"
 	_rebirth_btn.add_theme_stylebox_override("normal", _make_style(Color(0.36, 0.16, 0.44) if rew > 0.0 else Color(0.14, 0.10, 0.16), Color(0.92, 0.62, 1.0) if rew > 0.0 else Color(0.36, 0.30, 0.38)))
 	_rebirth_btn.add_theme_color_override("font_color", Color(1.0, 0.88, 1.0) if rew > 0.0 else Color(0.56, 0.50, 0.58))
 
@@ -575,7 +576,7 @@ func _refresh_chronicle() -> void:
 		var cb: Button = _boss_chip_btns[i]
 		var bi: Dictionary = BossRoster.get_boss(i)
 		var u_i: bool = i <= GameState.highest_boss_unlocked
-		cb.text = String(bi["short_name"]) + (" ★" if int(GameState.boss_defeats.get(String(bi["id"]), 0)) > 0 else ("" if u_i else " 🔒"))
+		cb.text = String(bi["short_name"]) + (" *" if int(GameState.boss_defeats.get(String(bi["id"]), 0)) > 0 else ("" if u_i else " [L]"))
 		cb.add_theme_stylebox_override("normal", _make_style(Color(0.28, 0.18, 0.12) if i == _selected_boss_lore else Color(0.12, 0.09, 0.15), Color(1.0, 0.78, 0.30) if i == _selected_boss_lore else Color(0.42, 0.34, 0.32)))
 
 	_lore_portrait.texture = BOSS_PORTRAITS[_selected_boss_lore]

@@ -271,6 +271,7 @@ func _run_tests() -> void:
 	var rew_s: float = float(gs.call("get_rebirth_soul_reward"))
 	_assert(rew_s >= 2.0, "Rebirth unlocks after clearing Boss 1 with >=2 Souls")
 	_assert(bool(gs.call("perform_rebirth")), "perform_rebirth succeeds")
+	_assert(not bool(gs.call("perform_rebirth")), "Rebirth CANNOT be spammed back-to-back without fresh progress")
 	_assert(int(gs.get("rebirth_count")) == 1 and float(gs.get("ascension_souls")) >= 2.0, "Rebirth grants Ascension Souls and increments count")
 	_assert(int(gs.call("get_stat_level", "attack_power")) == 0 and bool(gs.call("has_weapon", "scythes")), "Rebirth resets basic stats while keeping unlocked weapons")
 	gs.call("reset_save")

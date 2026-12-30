@@ -53,6 +53,8 @@ var _zoom_fit_rect: Rect2 = Rect2()
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	clip_contents = true
+	layout_direction = Control.LAYOUT_DIRECTION_LTR
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	custom_minimum_size = Vector2(200.0, 118.0)
@@ -234,6 +236,10 @@ func _draw() -> void:
 			if pn.is_empty():
 				continue
 			var from_p: Vector2 = _node_pos(pn)
+			# Skip conduits completely outside the clipped canvas rect
+			var bounds: Rect2 = Rect2(Vector2(-40.0, -40.0), size + Vector2(80.0, 80.0))
+			if not bounds.has_point(from_p) and not bounds.has_point(to_p):
+				continue
 			var owned_n: bool = _is_node_owned(n)
 			var lit: bool = owned_n or _is_node_owned(pn)
 			var col: Color = n["color"] as Color

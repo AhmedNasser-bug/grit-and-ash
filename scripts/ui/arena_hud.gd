@@ -64,6 +64,7 @@ var _touch_enabled: bool = true
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layout_direction = Control.LAYOUT_DIRECTION_LTR
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 
 func set_touch_enabled_visual(enabled: bool) -> void:
@@ -262,7 +263,7 @@ func _draw() -> void:
 
 	# Aura pill + Mode tag
 	draw_rect(Rect2(368.0, 22.0, 76.0, 12.0), Color(0.08, 0.06, 0.09, 0.76))
-	draw_string(font, Vector2(368.0, 31.0), "%s · ★%s" % [mode_tag, GameState.format_num(vessel_aura_display)], HORIZONTAL_ALIGNMENT_CENTER, 76.0, 6, Color(0.96, 0.86, 0.58))
+	draw_string(font, Vector2(368.0, 31.0), "%s | AURA %s" % [mode_tag, GameState.format_num(vessel_aura_display)], HORIZONTAL_ALIGNMENT_CENTER, 76.0, 6, Color(0.96, 0.86, 0.58))
 
 	draw_rect(_touch_btn_rect, Color(0.14, 0.11, 0.16, 0.80))
 	draw_rect(_touch_btn_rect, Color(0.85, 0.70, 0.42, 0.75) if _touch_enabled else Color(0.45, 0.42, 0.46), false, 1.0)

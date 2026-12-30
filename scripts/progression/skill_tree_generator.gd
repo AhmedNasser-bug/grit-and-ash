@@ -268,8 +268,8 @@ static func build_tree(unlocked_boss_tier: int = 1) -> Array[Dictionary]:
 		"elemental", -276.0, 16.0, 4, 3, 1.40, 1.62, 15, 3, ["elemental_power"], "venom", true
 	))
 
-	# --- PROCEDURAL OUTER ASCENSION STAR-RING (Expands infinitely as player beats Bosses 5+) ---
-	var extra_rings: int = maxi(0, unlocked_boss_tier - 5)
+	# --- PROCEDURAL OUTER ASCENSION STAR-RING (Capped visually to 4 clean rings max!) ---
+	var extra_rings: int = clampi(unlocked_boss_tier - 5, 0, 4)
 	for ring: int in range(extra_rings):
 		var tier_n: int = 6 + ring
 		var rad: float = 310.0 + float(ring) * 58.0
