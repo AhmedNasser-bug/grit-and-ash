@@ -36,6 +36,8 @@ enum State {
 	FEINT_GRAB,
 	ANTI_AIR,
 	SHARD_VOLLEY,
+	CLOSE_STOMP,
+	BACKSTEP,
 	RECOVER,
 	STAGGERED,
 	PHASE2_ROAR,
@@ -74,6 +76,9 @@ var collapsed_triggered: bool = false
 var max_poise: float = 100.0
 var poise: float = 100.0
 var poise_regen_delay: int = 0
+var poise_breaks_count: int = 0
+var poise_armor_frames: int = 0
+var _hug_frames: int = 0
 var shock_buildup: float = 0.0
 
 var chill_timer: float = 0.0
@@ -164,9 +169,12 @@ func reset_for_fight() -> void:
 	phase = 1
 	phase2_triggered = false
 	collapsed_triggered = false
-	max_poise = 140.0 * float(boss_profile.get("poise_mult", 1.0)) * (1.0 + float(GameState.selected_cycle - 1) * 0.18)
+	max_poise = 140.0 * float(boss_profile.get("poise_mult", 1.0)) * (1.0 + float(GameState.selected_cycle - 1) * 0.25)
 	poise = max_poise
 	poise_regen_delay = 0
+	poise_breaks_count = 0
+	poise_armor_frames = 0
+	_hug_frames = 0
 	shock_buildup = 0.0
 	chill_timer = 0.0
 	burn_visual_timer = 0.0
@@ -250,32 +258,35 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: 
 		var hit_dir: Vector2 = Vector2(signf(knock_x) if absf(knock_x) > 0.1 else float(-facing), -0.32)
 		boss_pixels_carved.emit(carved, hit_dir)
 
-	if hit_zone == "head" and state != State.STAGGERED:
-		shock_buildup += 38.0
+	if hit_zone == "head" and state != State.STAGGERED and poise_armor_frames <= 0:
+		shock_buildup += 20.0
 
 	if state == State.STAGGERED or state == State.COLLAPSED:
 		velocity.x = knock_x * 0.24
 	else:
 		velocity.x = knock_x * 0.09
-		poise = maxf(0.0, poise - poise_amount)
-		poise_regen_delay = 190
-		if shock_buildup >= 100.0 and hp > 0.0:
-			shock_buildup = 0.0
-			state = State.STAGGERED
-			state_frame = 0
-			active_telegraph = ""
-			poise = 0.0
-			result["shocked"] = true
-			result["poise_broken"] = true
-			boss_shocked.emit()
-			boss_poise_broken.emit()
-		elif poise <= 0.0 and hp > 0.0:
-			state = State.STAGGERED
-			state_frame = 0
-			active_telegraph = ""
-			poise = 0.0
-			result["poise_broken"] = true
-			boss_poise_broken.emit()
+		if poise_armor_frames <= 0:
+			poise = maxf(0.0, poise - poise_amount)
+			poise_regen_delay = 85
+			if shock_buildup >= 100.0 and hp > 0.0:
+				shock_buildup = 0.0
+				poise_breaks_count += 1
+				state = State.STAGGERED
+				state_frame = 0
+				active_telegraph = ""
+				poise = 0.0
+				result["shocked"] = true
+				result["poise_broken"] = true
+				boss_shocked.emit()
+				boss_poise_broken.emit()
+			elif poise <= 0.0 and hp > 0.0:
+				poise_breaks_count += 1
+				state = State.STAGGERED
+				state_frame = 0
+				active_telegraph = ""
+				poise = 0.0
+				result["poise_broken"] = true
+				boss_poise_broken.emit()
 
 	if hp <= 0.0:
 		state = State.DEAD
@@ -305,17 +316,19 @@ func apply_damage(amount: float, poise_amount: float, knock_x: float, hit_zone: 
 
 func on_parried() -> void:
 	active_telegraph = ""
-	poise = maxf(0.0, poise - 42.0)
-	poise_regen_delay = 190
+	if poise_armor_frames <= 0:
+		poise = maxf(0.0, poise - 38.0)
+		poise_regen_delay = 85
 	velocity.x = -float(facing) * 85.0
-	if poise <= 0.0:
+	if poise <= 0.0 and poise_armor_frames <= 0:
+		poise_breaks_count += 1
 		state = State.STAGGERED
 		state_frame = 0
 		boss_poise_broken.emit()
 	else:
 		state = State.RECOVER
 		state_frame = 0
-		recover_frames = 46
+		recover_frames = 38
 
 func skip_intro() -> void:
 	if state == State.INTRO:
@@ -337,16 +350,27 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 	if _swing_smear_timer > 0.0:
 		_swing_smear_timer = maxf(0.0, _swing_smear_timer - dt)
 	hit_recoil = maxf(0.0, hit_recoil - dt * 5.0)
-	shock_buildup = maxf(0.0, shock_buildup - dt * 4.0)
+	shock_buildup = maxf(0.0, shock_buildup - dt * 9.0)
+	if poise_armor_frames > 0:
+		poise_armor_frames -= 1
 
 	if poise_regen_delay > 0:
 		poise_regen_delay -= 1
 	elif state != State.STAGGERED and state != State.DEAD:
-		poise = minf(max_poise, poise + 11.0 * dt)
+		poise = minf(max_poise, poise + 26.0 * dt)
 
 	state_frame += 1
 	var dist_x: float = player_pos.x - position.x
 	var abs_dx: float = absf(dist_x)
+	if abs_dx < 54.0 and (state == State.IDLE or state == State.APPROACH or state == State.RECOVER):
+		_hug_frames += 1
+		if _hug_frames >= 28:
+			_hug_frames = 0
+			state = State.CLOSE_STOMP
+			state_frame = 0
+			boss_ai_adapted.emit("ANTI-HUG STOMP!")
+	else:
+		_hug_frames = maxi(0, _hug_frames - 1)
 	var target_pose: SkeletonRig.Pose = _poses["idle"]
 	var blend_speed: float = 0.22
 
@@ -519,19 +543,55 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 				facing = 1 if dist_x >= 0.0 else -1
 				active_telegraph = "cyan"
 				_attack_emitted = false
-				boss_telegraph.emit("cyan", position + Vector2(float(facing) * 36.0, -80.0))
+				boss_telegraph.emit("cyan", position + Vector2(float(facing) * 36.0, -34.0))
 			if state_frame == sv_f and not _attack_emitted:
 				_attack_emitted = true
 				active_telegraph = ""
 				var p_col: Color = (boss_profile.get("palette", {}) as Dictionary).get("molten", Color(0.45, 0.90, 1.0)) as Color
-				boss_shard_fired.emit(position + Vector2(float(facing) * 38.0, -68.0), float(facing), 265.0, base_damage * 0.65, p_col)
-				if phase == 2:
-					boss_shard_fired.emit(position + Vector2(float(facing) * 38.0, -34.0), float(facing), 225.0, base_damage * 0.55, p_col)
+				# Fixed aiming: fire right at player torso/head height (20..36px off floor!)
+				boss_shard_fired.emit(position + Vector2(float(facing) * 38.0, -22.0), float(facing), 265.0, base_damage * 0.65, p_col)
+				if boss_index == 1 or boss_index == 4 or phase == 2:
+					boss_shard_fired.emit(position + Vector2(float(facing) * 30.0, -36.0), float(facing), 230.0, base_damage * 0.55, p_col)
+				if boss_index == 1 and phase == 2:
+					boss_shard_fired.emit(position + Vector2(float(facing) * 20.0, -14.0), float(facing), 295.0, base_damage * 0.50, p_col)
 			if state_frame >= sv_f + 20:
 				state = State.RECOVER
 				state_frame = 0
 				recover_frames = _scaled_frames(24)
 			velocity.x = lerpf(velocity.x, 0.0, 0.25)
+		State.CLOSE_STOMP:
+			# Anti-hug unblockable 360-degree shove/stomp knocks campers back to mid-range!
+			var st_f: int = _scaled_frames(16)
+			if state_frame == 1:
+				active_telegraph = "crimson"
+				_attack_emitted = false
+				boss_telegraph.emit("crimson", position + Vector2(0.0, -68.0))
+			target_pose = _poses["lo_wind"] if state_frame < st_f else _poses["ov_slam"]
+			if state_frame == st_f and not _attack_emitted:
+				_attack_emitted = true
+				active_telegraph = ""
+				_swing_smear_type = "sweep"
+				_swing_smear_timer = 0.20
+				var push_dir: float = -1.0 if player_pos.x < position.x else 1.0
+				boss_strike_segment.emit(position + Vector2(-68.0, -24.0), position + Vector2(68.0, -24.0), 24.0, base_damage * 0.92, "crimson", "low", "anti_hug_stomp", Vector2(push_dir * 260.0, -110.0), true)
+				boss_floor_slam.emit(position.x, 62.0, 195.0, 200.0, boss_index == 2 or phase == 2, -1)
+				if boss_index == 2:
+					boss_floor_slam.emit(position.x, 62.0, 195.0, 200.0, true, 1)
+			if state_frame >= st_f + 16:
+				state = State.RECOVER
+				state_frame = 0
+				recover_frames = _scaled_frames(22)
+			velocity.x = lerpf(velocity.x, 0.0, 0.25)
+		State.BACKSTEP:
+			# Sera's agile backstep hop straight into an aimed shard fan!
+			target_pose = _poses["walk_b"]
+			if state_frame == 1:
+				facing = 1 if dist_x >= 0.0 else -1
+				velocity.x = -float(facing) * 260.0
+				velocity.y = -180.0
+			if state_frame >= 18:
+				state = State.SHARD_VOLLEY
+				state_frame = 0
 		State.TITAN_CHARGE:
 			# SF2 TITAN SHOULDER / HEADBUTT RUSH — Roll through ↘ or flip over ↗!
 			var sc: int = _scaled_frames(24)
@@ -622,13 +682,21 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 			velocity.x = lerpf(velocity.x, 0.0, 0.24)
 			if state_frame == 1:
 				boss_sand_shed.emit(position + Vector2(0.0, -68.0), 55, Vector2(0.0, -1.0), 40.0, 150.0)
-			if state_frame >= 145:
+			var stag_dur: int = maxi(65, 115 - poise_breaks_count * 18)
+			if state_frame >= stag_dur:
+				# Diminishing returns: boss grows +50% max poise + 2s hyper-armor after waking up!
+				max_poise = roundf(max_poise * 1.50)
 				poise = max_poise
-				state = State.APPROACH
+				poise_armor_frames = 120
+				state = State.CLOSE_STOMP if abs_dx < 68.0 else State.APPROACH
 				state_frame = 0
 		State.PHASE2_ROAR:
 			target_pose = _poses["roar"]
 			velocity.x = 0.0
+			if state_frame == 1 and boss_index == 4:
+				# Malakor swaps to twin scythes/spear aesthetic in Phase 2!
+				pixel_body.set_boss_palette(boss_profile.get("palette", {}) as Dictionary, "scythes")
+				boss_ai_adapted.emit("WEAPON SWAP!")
 			if state_frame == 24:
 				boss_sand_shed.emit(position + Vector2(0.0, -78.0), 85, Vector2(0.0, -1.0), 75.0, 220.0)
 				boss_floor_slam.emit(position.x, 76.0, 215.0, 215.0, true, -1)
@@ -677,7 +745,8 @@ func _choose_next_attack(abs_dx: float) -> void:
 		"anti_air": state = State.ANTI_AIR
 		"guard": state = State.GUARD
 		"feint_grab": state = State.FEINT_GRAB
-		"shard_volley": state = State.SHARD_VOLLEY
+		"shard_volley": state = State.BACKSTEP if boss_index == 1 and abs_dx < 140.0 else State.SHARD_VOLLEY
+		"close_stomp": state = State.CLOSE_STOMP
 		"leap_slam": state = State.LEAP_SLAM
 		"charge": state = State.TITAN_CHARGE
 		"sweep":

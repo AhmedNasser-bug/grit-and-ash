@@ -171,10 +171,13 @@ func _run_tests() -> void:
 	var v_head_y: float = (v_hb_stand["head"] as Rect2).position.y
 	var v_total_h: float = 236.0 - v_head_y
 	_assert(v_total_h >= 100.0, "Titan-scale Varek towers >=100px tall (got %.1f)" % v_total_h)
-	# Head hits trigger SHOCK + kneel
-	var s2: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
-	var s3: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
-	_assert(bool(s3["shocked"]) or bool(s2["shocked"]), "repeated Head Hits trigger SHOCK")
+	# Head hits trigger SHOCK + kneel (5 hits at +20 shock_buildup in Beta 1.1)
+	var shocked_any: bool = false
+	for h_i: int in range(5):
+		var sr: Dictionary = vb.call("apply_damage", 10.0, 10.0, 0.0, "head")
+		if bool(sr["shocked"]):
+			shocked_any = true
+	_assert(shocked_any, "repeated Head Hits trigger SHOCK")
 	for i: int in range(25):
 		vb.call("step_tick", 1.0 / 60.0, Vector2(132.0, 236.0))
 	var v_head_kneel_y: float = ((vb.call("get_hurtboxes") as Dictionary)["head"] as Rect2).position.y
@@ -230,6 +233,46 @@ func _run_tests() -> void:
 		tai.call("record_player_action", "roll")
 	var hab: Dictionary = tai.call("get_habits") as Dictionary
 	_assert(float(hab["roll"]) >= 0.9, "TacticalAI detects roll spam habit")
+
+	# 9. Beta 1.1 Regression Tests (Exponential bosses, Poise DR, Fast-weapon poise, Dedicated ROLL, Rebirth)
+	var b2: Dictionary = br_script.call("get_boss", 1) as Dictionary
+	var b5: Dictionary = br_script.call("get_boss", 4) as Dictionary
+	_assert(float(b2["hp_mult"]) >= 2.4 and float(b5["hp_mult"]) >= 40.0, "Boss HP scales exponentially (Sera >= 2.4x, Malakor >= 40x)")
+	var fd_gaunt: Object = fd_script.call("get_attack", "gauntlet_l1", 1.0)
+	var fd_ham_l1: Object = fd_script.call("get_attack", "hammer_l1", 1.0)
+	_assert(float(fd_gaunt.get("poise_dmg")) < float(fd_ham_l1.get("poise_dmg")) * 0.25, "Fast gauntlets deal far less poise than heavy warhammer")
+	# Poise diminishing returns & post-stagger hyper-armor
+	var pb_boss: Node2D = vb_script.new() as Node2D
+	root.add_child(pb_boss)
+	pb_boss.call("reset_for_fight")
+	var base_mp: float = float(pb_boss.get("max_poise"))
+	pb_boss.call("apply_damage", 10.0, base_mp + 20.0, 0.0, "torso")
+	_assert(int(pb_boss.get("poise_breaks_count")) == 1, "Poise break increments poise_breaks_count")
+	for f_i: int in range(120):
+		pb_boss.call("step_tick", 1.0 / 60.0, Vector2(300.0, 236.0))
+	_assert(float(pb_boss.get("max_poise")) > base_mp * 1.4, "Waking from stagger scales max_poise up by >=40%")
+	_assert(int(pb_boss.get("poise_armor_frames")) > 0, "Waking from stagger grants hyper-armor frames")
+	pb_boss.queue_free()
+	# Stick diagonal-down MUST crouch, never roll!
+	var fp_script: Script = load("res://scripts/combat/fighter_player.gd") as Script
+	var fp: Node2D = fp_script.new() as Node2D
+	root.add_child(fp)
+	fp.call("reset_for_fight")
+	fp.set("touch_dir_vec", Vector2(1.0, 1.0))
+	fp.call("step_tick", 1.0 / 60.0, 560.0, false)
+	_assert(int(fp.get("state")) == 2, "Stick down-forward crouches (no accidental diagonal roll)")
+	fp.queue_free()
+	# Rebirth / Ascend prestige loop
+	gs.call("reset_save")
+	gs.call("add_sand", 4000.0)
+	gs.call("buy_stat", "attack_power")
+	gs.call("buy_weapon", "scythes")
+	gs.call("record_boss_kill", 0)
+	var rew_s: float = float(gs.call("get_rebirth_soul_reward"))
+	_assert(rew_s >= 2.0, "Rebirth unlocks after clearing Boss 1 with >=2 Souls")
+	_assert(bool(gs.call("perform_rebirth")), "perform_rebirth succeeds")
+	_assert(int(gs.get("rebirth_count")) == 1 and float(gs.get("ascension_souls")) >= 2.0, "Rebirth grants Ascension Souls and increments count")
+	_assert(int(gs.call("get_stat_level", "attack_power")) == 0 and bool(gs.call("has_weapon", "scythes")), "Rebirth resets basic stats while keeping unlocked weapons")
 	gs.call("reset_save")
 
 	print("Passed: %d | Failed: %d" % [_passed, _failures.size()])

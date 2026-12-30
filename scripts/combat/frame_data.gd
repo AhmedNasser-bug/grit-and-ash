@@ -409,6 +409,17 @@ static func get_attack(attack_id: String, swiftness_mult: float = 1.0) -> Attack
 			s.startup = 5; s.active = 3; s.recovery = 8; s.hitstop = 3
 			s.damage_mult = 1.0; s.poise_dmg = 10.0; s.sand_burst = 20
 
+	# Weapon Poise Identity: fast weapons shred HP/Sand; heavy weapons break poise!
+	match s.weapon:
+		"gauntlets":
+			s.poise_dmg *= 0.48
+		"scythes":
+			s.poise_dmg *= 0.42
+		"chakram":
+			s.poise_dmg *= 0.55
+		"warhammer":
+			s.poise_dmg *= 1.45
+
 	# True Swiftness Physics: higher swiftness shaves startup & recovery frames sharply!
 	var spd: float = clampf(swiftness_mult, 0.85, 1.95)
 	s.startup = maxi(2, int(roundf(float(s.startup) / spd)))

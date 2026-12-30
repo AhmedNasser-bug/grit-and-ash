@@ -2,6 +2,7 @@ class_name ArenaHUD
 extends Control
 
 signal touch_toggle_requested()
+signal surrender_requested()
 
 const BOSS_PORTRAITS: Array[Texture2D] = [
 	preload("res://assets/bosses/portrait_varek.png"),
@@ -57,6 +58,8 @@ var interlude_timer: float = 0.0
 var popups: Array[Dictionary] = []
 var _time: float = 0.0
 var _touch_btn_rect: Rect2 = Rect2(448.0, 22.0, 24.0, 14.0)
+var _surrender_rect: Rect2 = Rect2(414.0, 38.0, 58.0, 14.0)
+var _surrender_confirm: float = 0.0
 var _touch_enabled: bool = true
 
 func _ready() -> void:
@@ -158,6 +161,8 @@ func _process(delta: float) -> void:
 		clash_timer = maxf(0.0, clash_timer - delta)
 	if interlude_timer > 0.0:
 		interlude_timer = maxf(0.0, interlude_timer - delta)
+	if _surrender_confirm > 0.0:
+		_surrender_confirm = maxf(0.0, _surrender_confirm - delta)
 	for i: int in range(popups.size() - 1, -1, -1):
 		var pop: Dictionary = popups[i]
 		pop["life"] = float(pop["life"]) - delta
@@ -178,11 +183,26 @@ func _input(event: InputEvent) -> void:
 			if _touch_btn_rect.has_point(mb.position):
 				touch_toggle_requested.emit()
 				get_viewport().set_input_as_handled()
+			elif _surrender_rect.has_point(mb.position):
+				_handle_surrender_tap()
+				get_viewport().set_input_as_handled()
 	elif event is InputEventScreenTouch:
 		var st: InputEventScreenTouch = event as InputEventScreenTouch
-		if st.pressed and _touch_btn_rect.has_point(st.position):
-			touch_toggle_requested.emit()
-			get_viewport().set_input_as_handled()
+		if st.pressed:
+			if _touch_btn_rect.has_point(st.position):
+				touch_toggle_requested.emit()
+				get_viewport().set_input_as_handled()
+			elif _surrender_rect.has_point(st.position):
+				_handle_surrender_tap()
+				get_viewport().set_input_as_handled()
+
+func _handle_surrender_tap() -> void:
+	if _surrender_confirm > 0.0:
+		_surrender_confirm = 0.0
+		surrender_requested.emit()
+	else:
+		_surrender_confirm = 2.5
+		queue_redraw()
 
 func _draw() -> void:
 	var font: Font = ThemeDB.fallback_font
@@ -247,6 +267,12 @@ func _draw() -> void:
 	draw_rect(_touch_btn_rect, Color(0.14, 0.11, 0.16, 0.80))
 	draw_rect(_touch_btn_rect, Color(0.85, 0.70, 0.42, 0.75) if _touch_enabled else Color(0.45, 0.42, 0.46), false, 1.0)
 	draw_string(font, Vector2(_touch_btn_rect.position.x, _touch_btn_rect.position.y + 10.0), "PAD" if _touch_enabled else "KEY", HORIZONTAL_ALIGNMENT_CENTER, _touch_btn_rect.size.x, 6, Color(0.95, 0.88, 0.72))
+
+	# 2-Tap Surrender / Cash-Out button
+	var s_arm: bool = _surrender_confirm > 0.0
+	draw_rect(_surrender_rect, Color(0.44, 0.12, 0.14, 0.90) if s_arm else Color(0.14, 0.09, 0.12, 0.78))
+	draw_rect(_surrender_rect, Color(1.0, 0.36, 0.28) if s_arm else Color(0.68, 0.34, 0.30, 0.75), false, 1.0)
+	draw_string(font, Vector2(_surrender_rect.position.x, _surrender_rect.position.y + 10.0), "QUIT?" if s_arm else "SURRENDER", HORIZONTAL_ALIGNMENT_CENTER, _surrender_rect.size.x, 6, Color(1.0, 0.90, 0.84) if s_arm else Color(0.92, 0.62, 0.56))
 
 	# --- DYNAMIC AURA RANK & COMBO ---
 	if combo_count >= 2 and combo_timer > 0.0:

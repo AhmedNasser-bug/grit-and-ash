@@ -129,6 +129,7 @@ func _ready() -> void:
 	touch.action_triggered.connect(_on_touch_action)
 	touch.double_tap_dir.connect(_on_touch_double_tap)
 	hud.touch_toggle_requested.connect(_on_touch_toggle)
+	hud.surrender_requested.connect(_on_surrender_requested)
 	crucible.rematch_requested.connect(_on_rematch_requested)
 
 	for arg: String in OS.get_cmdline_user_args():
@@ -297,6 +298,14 @@ func _on_touch_toggle() -> void:
 	touch.set_controls_visible(touch_pad_pref and game_phase == Phase.FIGHT)
 	hud.set_touch_enabled_visual(touch_pad_pref)
 	AudioSynth.play_sfx("ui_click", -3.0, 1.0)
+
+func _on_surrender_requested() -> void:
+	if game_phase != Phase.FIGHT:
+		return
+	run_is_victory = false
+	GameState.record_death("surrender", varek.get_hp_pct())
+	hud.show_banner("RETREATED TO CRUCIBLE", Color(1.0, 0.72, 0.36), 0.9)
+	_begin_siphon_transition(0.55)
 
 func _on_touch_action(action_name: String) -> void:
 	if game_phase != Phase.FIGHT:
@@ -492,6 +501,19 @@ func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: Fram
 	var is_head_hit: bool = (hit_zone == "head")
 	var is_shatter: bool = false
 	var is_crit: bool = randf() < GameState.get_crit_chance()
+
+	# Active Boss Guard & Riposte (Kaelen / Malakor / Endless waves)!
+	if varek.state == VarekBoss.State.GUARD and not spec.is_ex:
+		dmg *= 0.20
+		poise_dmg *= 0.25
+		varek.apply_damage(dmg, poise_dmg, float(player.facing) * 20.0, "torso")
+		AudioSynth.play_sfx("block_thud", 1.5, 0.92)
+		hud.add_popup(_world_to_hud(varek.position + Vector2(0.0, -76.0)), "GUARDED!", Color(0.92, 0.92, 1.0), 1.08)
+		varek.ai.record_player_action("light")
+		if varek.boss_index >= 3:
+			varek.state = VarekBoss.State.COMBO_1_HIGH
+			varek.state_frame = 0
+		return
 
 	varek.ai.record_player_action("heavy" if spec.is_heavy else "light")
 	if is_crit:
@@ -728,6 +750,7 @@ func _physics_process(delta: float) -> void:
 				varek.ai.record_player_action("parry")
 			player.step_tick(eff_dt, varek.position.x, varek.can_be_thrown())
 			varek.step_tick(eff_dt, player.position)
+			player.enforce_body_separation(varek.position.x, 42.0)
 			_step_molten_waves(eff_dt)
 			_step_beta_fx(eff_dt)
 			sand_world.step_simulation(delta)
@@ -738,7 +761,11 @@ func _physics_process(delta: float) -> void:
 				hazard_tick_counter = 0
 				_process_boss_dune_hazards()
 
-		touch.update_state(player.ex_meter >= 100.0, GameState.equipped_weapons.size() >= 2 and GameState.equipped_weapons[1] != "")
+		touch.update_state(
+			player.ex_meter >= 100.0,
+			GameState.equipped_weapons.size() >= 2 and GameState.equipped_weapons[1] != "",
+			varek.active_telegraph == "gold"
+		)
 	elif game_phase == Phase.SIPHON_WAIT:
 		sand_world.step_simulation(delta)
 		_step_beta_fx(delta)

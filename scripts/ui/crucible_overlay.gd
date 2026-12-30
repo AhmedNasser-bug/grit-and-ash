@@ -46,6 +46,8 @@ var _boss_chip_btns: Array[Button] = []
 
 var _mastery_page: GridContainer
 var _mode_btn: Button
+var _rebirth_btn: Button
+var _rebirth_confirm: bool = false
 var _cycle_lbl: Label
 var _cycle_prev_btn: Button
 var _cycle_next_btn: Button
@@ -66,6 +68,7 @@ func open_overlay(victory: bool, summary: Dictionary) -> void:
 	run_summary = summary
 	_reset_confirm = false
 	_reset_btn.text = "RESET"
+	_rebirth_confirm = false
 	_selected_boss_lore = clampi(GameState.current_boss_index, 0, BossRoster.count() - 1)
 	visible = true
 	_refresh_all()
@@ -337,6 +340,11 @@ func _build_ui() -> void:
 	)
 	footer.add_child(_mode_btn)
 
+	_rebirth_btn = Button.new()
+	_rebirth_btn.add_theme_font_size_override("font_size", 6)
+	_rebirth_btn.pressed.connect(_on_rebirth_pressed)
+	footer.add_child(_rebirth_btn)
+
 	_cycle_prev_btn = Button.new()
 	_cycle_prev_btn.text = "<"
 	_cycle_prev_btn.add_theme_font_size_override("font_size", 7)
@@ -407,6 +415,19 @@ func _on_weapon_card_enchant(w_id: String, e_id: String) -> void:
 	GameState.set_weapon_enchant(w_id, "none" if cur == e_id else e_id)
 	AudioSynth.play_sfx("pyre_ignite" if e_id == "pyre" else ("volt_arc" if e_id == "volt" else "cryo_shatter"), -2.0, 1.0)
 
+func _on_rebirth_pressed() -> void:
+	var rew: float = GameState.get_rebirth_soul_reward()
+	if rew <= 0.0:
+		return
+	if not _rebirth_confirm:
+		_rebirth_confirm = true
+		_rebirth_btn.text = "ASCEND +%s?" % GameState.format_num(rew)
+		return
+	_rebirth_confirm = false
+	if GameState.perform_rebirth():
+		AudioSynth.play_sfx("aura_rank_up", 2.0, 1.15)
+		_refresh_all()
+
 func _on_reset_pressed() -> void:
 	if not _reset_confirm:
 		_reset_confirm = true
@@ -414,12 +435,13 @@ func _on_reset_pressed() -> void:
 		return
 	_reset_confirm = false
 	_reset_btn.text = "RESET"
+	_rebirth_confirm = false
 	GameState.reset_save()
 	AudioSynth.play_sfx("player_shatter", -4.0, 1.1)
 
 func _on_sand_changed(_val: float) -> void:
 	if visible:
-		_sand_lbl.text = "SAND: %s  ·  ★AURA: %s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura)]
+		_sand_lbl.text = "SAND: %s  ·  ★%s  ·  ✦%s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura), GameState.format_num(GameState.ascension_souls)]
 
 func _refresh_all() -> void:
 	if not visible:
@@ -432,12 +454,14 @@ func _refresh_all() -> void:
 		_title_lbl.text = "VESSEL FILLED · ATTEMPT #%d" % maxi(1, GameState.attempts)
 		_title_lbl.add_theme_color_override("font_color", Color(1.0, 0.56, 0.34))
 
-	_sand_lbl.text = "SAND: %s  ·  ★AURA: %s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura)]
-	_summary_lbl.text = "+%s Sand  ·  %d Parries  ·  Peak %d-Hit  ·  Evo Tier %d  ·  Best Endless: W%d" % [
+	_sand_lbl.text = "SAND: %s  ·  ★%s  ·  ✦%s" % [GameState.format_num(GameState.sand), GameState.format_num(GameState.aura), GameState.format_num(GameState.ascension_souls)]
+	_summary_lbl.text = "+%s Sand · %d Parries · Peak %d-Hit · Evo T%d · Rebirth #%d (x%.2f) · Endless W%d" % [
 		GameState.format_num(float(run_summary.get("harvested", 0.0))),
 		int(run_summary.get("parries", 0)),
 		int(run_summary.get("best_combo", 0)),
 		GameState.get_fighter_evolution_tier(),
+		GameState.rebirth_count,
+		GameState.get_rebirth_mult(),
 		GameState.endless_best_wave,
 	]
 
@@ -470,6 +494,13 @@ func _refresh_all() -> void:
 	_mode_btn.text = "MODE: ENDLESS" if is_endless else "MODE: STORY"
 	_mode_btn.add_theme_stylebox_override("normal", _make_style(Color(0.28, 0.14, 0.38) if is_endless else Color(0.16, 0.12, 0.18), Color(0.76, 0.48, 1.0) if is_endless else Color(0.56, 0.44, 0.34)))
 	_mode_btn.add_theme_color_override("font_color", Color(0.92, 0.82, 1.0) if is_endless else Color(0.94, 0.84, 0.64))
+
+	var rew: float = GameState.get_rebirth_soul_reward()
+	_rebirth_btn.disabled = rew <= 0.0
+	if not _rebirth_confirm:
+		_rebirth_btn.text = ("REBIRTH +%s✦" % GameState.format_num(rew)) if rew > 0.0 else "REBIRTH (LOCKED)"
+	_rebirth_btn.add_theme_stylebox_override("normal", _make_style(Color(0.36, 0.16, 0.44) if rew > 0.0 else Color(0.14, 0.10, 0.16), Color(0.92, 0.62, 1.0) if rew > 0.0 else Color(0.36, 0.30, 0.38)))
+	_rebirth_btn.add_theme_color_override("font_color", Color(1.0, 0.88, 1.0) if rew > 0.0 else Color(0.56, 0.50, 0.58))
 
 	_cycle_lbl.text = "CYC %s" % GameState.get_cycle_roman()
 	_cycle_prev_btn.disabled = GameState.selected_cycle <= 1

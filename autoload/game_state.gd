@@ -10,6 +10,8 @@ var sand: float = 0.0
 var total_sand_earned: float = 0.0
 var aura: float = 0.0
 var total_aura_earned: float = 0.0
+var rebirth_count: int = 0
+var ascension_souls: float = 0.0
 
 var attempts: int = 0
 var victories: int = 0
@@ -589,14 +591,46 @@ func get_fighter_evolution_tier() -> int:
 func get_combo_max_hits() -> int:
 	return clampi(3 + get_stat_level("combo_depth"), 3, 6)
 
+func get_rebirth_soul_reward() -> float:
+	if highest_boss_cleared < 1 and endless_best_wave < 2 and total_sand_earned < 2500.0:
+		return 0.0
+	var from_boss: float = float(highest_boss_cleared) * 2.0
+	var from_wave: float = float(maxi(0, endless_best_wave - 1)) * 1.5
+	var from_sand: float = floorf(sqrt(maxf(0.0, total_sand_earned) / 600.0))
+	return maxf(1.0, floorf(from_boss + from_wave + from_sand))
+
+func get_rebirth_mult() -> float:
+	return 1.0 + ascension_souls * 0.25
+
+func perform_rebirth() -> bool:
+	var reward: float = get_rebirth_soul_reward()
+	if reward <= 0.0:
+		return false
+	ascension_souls += reward
+	rebirth_count += 1
+	if rebirth_count >= highest_cycle_unlocked:
+		highest_cycle_unlocked = rebirth_count + 1
+	sand = 0.0
+	for k: String in stat_levels.keys():
+		# Keep visual Fighter Evolution rank across Rebirths!
+		if k != "fighter_rank":
+			stat_levels[k] = 0
+	current_boss_index = 0
+	rebuild_tree()
+	save_game()
+	sand_changed.emit(sand)
+	aura_changed.emit(aura)
+	progression_changed.emit()
+	return true
+
 func get_player_base_damage() -> float:
+	# Flattened additive curve prevents runaway 5-way multiplication while Rebirth Souls reward prestige!
 	var lvl: int = get_stat_level("attack_power")
 	var asc_b: int = _get_ascension_bonus("asc_blade_")
-	var evo_mult: float = 1.0 + float(get_fighter_evolution_tier()) * 0.08
-	var relic_mult: float = 1.0 + float(get_stat_level("trophy_resonance")) * 0.12 * float(get_owned_weapon_count() - 1)
-	var dmg: float = 10.0 * (1.0 + float(lvl) * 0.16 + float(asc_b) * 0.12) * evo_mult * relic_mult
-	if is_mastery_claimed("parry_5"):
-		dmg *= 1.15
+	var evo_b: float = float(get_fighter_evolution_tier()) * 0.10
+	var relic_b: float = float(get_stat_level("trophy_resonance")) * 0.08 * float(get_owned_weapon_count() - 1)
+	var mastery_b: float = 0.15 if is_mastery_claimed("parry_5") else 0.0
+	var dmg: float = 10.0 * (1.0 + float(lvl) * 0.14 + float(asc_b) * 0.10 + evo_b + relic_b + mastery_b) * get_rebirth_mult()
 	return dmg
 
 func get_player_swiftness_mult() -> float:
@@ -771,6 +805,8 @@ func save_game() -> void:
 		"total_sand_earned": total_sand_earned,
 		"aura": aura,
 		"total_aura_earned": total_aura_earned,
+		"rebirth_count": rebirth_count,
+		"ascension_souls": ascension_souls,
 		"attempts": attempts,
 		"victories": victories,
 		"highest_cycle_unlocked": highest_cycle_unlocked,
@@ -816,6 +852,8 @@ func load_game() -> void:
 	total_sand_earned = float(d.get("total_sand_earned", 0.0))
 	aura = float(d.get("aura", 0.0))
 	total_aura_earned = float(d.get("total_aura_earned", 0.0))
+	rebirth_count = int(d.get("rebirth_count", 0))
+	ascension_souls = float(d.get("ascension_souls", 0.0))
 	attempts = int(d.get("attempts", 0))
 	victories = int(d.get("victories", 0))
 	highest_cycle_unlocked = maxi(1, int(d.get("highest_cycle_unlocked", 1)))
@@ -873,6 +911,8 @@ func reset_save() -> void:
 	total_sand_earned = 0.0
 	aura = 0.0
 	total_aura_earned = 0.0
+	rebirth_count = 0
+	ascension_souls = 0.0
 	attempts = 0
 	victories = 0
 	highest_cycle_unlocked = 1

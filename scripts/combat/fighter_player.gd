@@ -81,6 +81,9 @@ var _second_wind_used: bool = false
 var _squash: float = 0.0
 var _sash_pts: Array[Vector2] = []
 var _prev_on_ground: bool = true
+var _roll_chain_count: int = 0
+var _roll_fatigue_timer: float = 0.0
+var _roll_iframe_end: int = 13
 var _last_tap_dir: int = 0
 var _last_tap_timer: float = 0.0
 
@@ -216,7 +219,7 @@ func get_hurtbox() -> Rect2:
 func is_invulnerable() -> bool:
 	if invuln_frames > 0:
 		return true
-	if (state == State.ROLL_FWD or state == State.ROLL_BACK) and state_frame >= 1 and state_frame <= 13:
+	if (state == State.ROLL_FWD or state == State.ROLL_BACK) and state_frame >= 1 and state_frame <= _roll_iframe_end:
 		return true
 	if state == State.DASH and state_frame >= 1 and state_frame <= 7:
 		return true
@@ -321,6 +324,10 @@ func step_tick(dt: float, boss_x: float, boss_can_be_thrown: bool = false) -> vo
 			combo_step = 0
 	if _slash_arc_timer > 0.0:
 		_slash_arc_timer = maxf(0.0, _slash_arc_timer - dt)
+	if _roll_fatigue_timer > 0.0:
+		_roll_fatigue_timer = maxf(0.0, _roll_fatigue_timer - dt)
+		if _roll_fatigue_timer == 0.0:
+			_roll_chain_count = 0
 	hit_recoil = maxf(0.0, hit_recoil - dt * 6.0)
 
 	_capture_keyboard_inputs()
@@ -349,13 +356,11 @@ func step_tick(dt: float, boss_x: float, boss_can_be_thrown: bool = false) -> vo
 			rel_x = dir.x * float(facing)
 			if _try_consume_buffer(dir, rel_x, boss_x, boss_can_be_thrown):
 				pass
-			elif dir.y < -0.5:
+			elif dir.y < -0.55:
 				# SF2 Up / Frontflip / Backflip!
 				_start_jump_or_flip(rel_x)
-			elif dir.y > 0.5 and absf(rel_x) > 0.5:
-				# SF2 Down-Forward / Down-Back = ROLL!
-				_start_roll(1 if rel_x > 0.0 else -1)
-			elif dir.y > 0.5:
+			elif dir.y > 0.55:
+				# Stick down ONLY crouches — rolling uses the dedicated ROLL button!
 				state = State.CROUCH
 				velocity.x = lerpf(velocity.x, 0.0, 0.42)
 				target_pose = _poses["crouch"]
@@ -532,10 +537,25 @@ func _start_jump_or_flip(rel_x: float) -> void:
 	player_sfx.emit("jump_whoosh", -5.0, 1.0)
 	player_interaction.emit()
 
-func _start_roll(rel_dir: int) -> void:
-	if stamina < 14.0:
+func enforce_body_separation(boss_x: float, min_dist: float) -> void:
+	if not on_ground or state == State.ROLL_FWD or state == State.ROLL_BACK or state == State.DASH or state == State.DEAD:
 		return
-	_consume_stamina(14.0)
+	var dx: float = position.x - boss_x
+	var adx: float = absf(dx)
+	if adx < min_dist:
+		var push_dir: float = -1.0 if dx <= 0.0 else 1.0
+		if adx < 0.1:
+			push_dir = -float(facing)
+		position.x = clampf(boss_x + push_dir * min_dist, LEFT_X, RIGHT_X)
+
+func _start_roll(rel_dir: int) -> void:
+	var cost: float = 14.0 + float(_roll_chain_count) * 10.0
+	if stamina < cost:
+		return
+	_consume_stamina(cost)
+	_roll_iframe_end = maxi(6, (13 + GameState.get_roll_iframe_bonus()) - _roll_chain_count * 2)
+	_roll_chain_count = mini(4, _roll_chain_count + 1)
+	_roll_fatigue_timer = 1.2
 	state = State.ROLL_FWD if rel_dir >= 0 else State.ROLL_BACK
 	state_frame = 0
 	velocity.x = float(facing * rel_dir) * ROLL_SPEED
@@ -585,7 +605,8 @@ func _try_consume_buffer(dir: Vector2, rel_x: float, boss_x: float, boss_can_be_
 				return true
 		"roll":
 			if on_ground:
-				_start_roll(1 if rel_x >= 0.0 else -1)
+				var r_dir: int = 1 if rel_x > 0.2 else (-1 if rel_x < -0.2 else (-1 if absf(boss_x - position.x) < 60.0 else 1))
+				_start_roll(r_dir)
 				return true
 		"weapon":
 			player_interaction.emit()
