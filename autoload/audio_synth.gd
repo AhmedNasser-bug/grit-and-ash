@@ -66,6 +66,15 @@ func _build_all_clips() -> void:
 	_clips["boss_defeat"] = _synth_defeat()
 	_clips["ui_upgrade"] = _synth_anvil()
 	_clips["ui_click"] = _synth_chime(0.06, 520.0, 740.0, 0.28)
+	_clips["slash_scythe"] = _synth_sweep(0.11, 1480.0, 520.0, 0.34, 0.68)
+	_clips["slash_spear"] = _synth_sweep(0.12, 920.0, 2100.0, 0.28, 0.66)
+	_clips["hammer_quake"] = _synth_hit(0.32, 110.0, 24.0, 0.58, 0.98)
+	_clips["chakram_whir"] = _synth_whir()
+	_clips["volt_arc"] = _synth_volt()
+	_clips["venom_hiss"] = _synth_fire()
+	_clips["aura_rank_up"] = _synth_chime(0.36, 660.0, 1320.0, 0.56)
+	_clips["boss_transition"] = _synth_defeat()
+	_clips["crit_slash"] = _synth_parry()
 
 func _synth_hit(dur: float, f_start: float, f_end: float, noise_mix: float, amp: float) -> AudioStreamWAV:
 	var n: int = int(dur * float(MIX_RATE))
@@ -297,4 +306,31 @@ func _synth_anvil() -> AudioStreamWAV:
 		s += sin(float(i) * TAU * 2085.0 / float(MIX_RATE)) * exp(-t * 11.0) * 0.26
 		s += sin(float(i) * TAU * 290.0 / float(MIX_RATE)) * exp(-t * 18.0) * 0.35
 		out[i] = s * 0.85
+	return _make_wav(out)
+
+func _synth_whir() -> AudioStreamWAV:
+	var n: int = int(0.22 * float(MIX_RATE))
+	var out: PackedFloat32Array = PackedFloat32Array()
+	out.resize(n)
+	var phase: float = 0.0
+	for i: int in range(n):
+		var t: float = float(i) / float(n)
+		var env: float = sin(t * PI)
+		var f: float = 420.0 + sin(t * 36.0) * 180.0
+		phase += TAU * f / float(MIX_RATE)
+		out[i] = (sin(phase) * 0.55 + _rng.randf_range(-1.0, 1.0) * 0.24) * env * 0.68
+	return _make_wav(out)
+
+func _synth_volt() -> AudioStreamWAV:
+	var n: int = int(0.18 * float(MIX_RATE))
+	var out: PackedFloat32Array = PackedFloat32Array()
+	out.resize(n)
+	var phase: float = 0.0
+	for i: int in range(n):
+		var t: float = float(i) / float(n)
+		var env: float = exp(-t * 9.0)
+		var f: float = lerpf(1850.0, 460.0, t) + (680.0 if (i / 18) % 2 == 0 else -420.0)
+		phase += TAU * f / float(MIX_RATE)
+		var zap: float = 1.0 if sin(phase) > 0.0 else -1.0
+		out[i] = (zap * 0.42 + _rng.randf_range(-1.0, 1.0) * 0.48) * env * 0.65
 	return _make_wav(out)

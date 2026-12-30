@@ -26,7 +26,15 @@ enum Mat {
 	CRYO_SAND = 3,
 	MOLTEN_SAND = 4,
 	STAR_SAND = 5,
+	VOLT_SAND = 6,
+	VENOM_SAND = 7,
 }
+
+var boss_sand_tint: Color = Color(0.76, 0.30, 0.18)
+
+func set_boss_sand_color(col: Color) -> void:
+	boss_sand_tint = col
+	_dirty_image = true
 
 var grid_mat: PackedByteArray = PackedByteArray()
 var grid_shade: PackedByteArray = PackedByteArray()
@@ -220,6 +228,12 @@ func ignite_area(world_x: float, radius_px: float) -> int:
 func freeze_area(world_x: float, radius_px: float) -> int:
 	return _convert_area(world_x, radius_px, Mat.CRYO_SAND)
 
+func electrify_area(world_x: float, radius_px: float) -> int:
+	return _convert_area(world_x, radius_px, Mat.VOLT_SAND)
+
+func corrode_area(world_x: float, radius_px: float) -> int:
+	return _convert_area(world_x, radius_px, Mat.VENOM_SAND)
+
 func _convert_area(world_x: float, radius_px: float, new_mat: int) -> int:
 	var gx_min: int = maxi(GRID_LEFT_X, int((world_x - radius_px) / CELL_SCALE))
 	var gx_max: int = mini(GRID_RIGHT_X - 1, int((world_x + radius_px) / CELL_SCALE))
@@ -244,6 +258,8 @@ func sample_hazard_at(world_x: float, half_width_px: float) -> Dictionary:
 	var gy_min: int = maxi(min_active_y, GRID_FLOOR_Y - 10)
 	var pyre_count: int = 0
 	var cryo_count: int = 0
+	var volt_count: int = 0
+	var venom_count: int = 0
 	for gy: int in range(gy_min, GRID_FLOOR_Y):
 		var row_off: int = gy * GRID_W
 		for gx: int in range(gx_min, gx_max + 1):
@@ -252,9 +268,15 @@ func sample_hazard_at(world_x: float, half_width_px: float) -> Dictionary:
 				pyre_count += 1
 			elif m == Mat.CRYO_SAND:
 				cryo_count += 1
+			elif m == Mat.VOLT_SAND:
+				volt_count += 1
+			elif m == Mat.VENOM_SAND:
+				venom_count += 1
 	return {
 		"pyre_count": pyre_count,
 		"cryo_count": cryo_count,
+		"volt_count": volt_count,
+		"venom_count": venom_count,
 	}
 
 # MID-FIGHT ROLLING SIPHON (sleek <=24 visual streaks, keeps arena clean & lag-free!)
@@ -538,11 +560,30 @@ func _write_pixel(idx: int, mat: int, shade: int, shimmer: int, is_homing: bool 
 	match mat:
 		Mat.RUST_SAND:
 			if shade > 234:
-				r = 250; g = 182; b = 112
+				r = clampi(int(boss_sand_tint.r * 310.0), 0, 255)
+				g = clampi(int(boss_sand_tint.g * 310.0), 0, 255)
+				b = clampi(int(boss_sand_tint.b * 310.0), 0, 255)
 			else:
-				r = int(144.0 + 82.0 * sf)
-				g = int(52.0 + 54.0 * sf)
-				b = int(34.0 + 28.0 * sf)
+				var f_s: float = 0.72 + 0.45 * sf
+				r = clampi(int(boss_sand_tint.r * 255.0 * f_s), 0, 255)
+				g = clampi(int(boss_sand_tint.g * 255.0 * f_s), 0, 255)
+				b = clampi(int(boss_sand_tint.b * 255.0 * f_s), 0, 255)
+		Mat.VOLT_SAND:
+			var vl: int = (shimmer + shade) & 31
+			if vl > 22:
+				r = 228; g = 212; b = 255
+			else:
+				r = int(124.0 + 78.0 * sf)
+				g = int(76.0 + 62.0 * sf)
+				b = 255
+		Mat.VENOM_SAND:
+			var vn: int = (shimmer + shade) & 31
+			if vn > 22:
+				r = 148; g = 255; b = 152
+			else:
+				r = int(42.0 + 48.0 * sf)
+				g = int(182.0 + 68.0 * sf)
+				b = int(72.0 + 48.0 * sf)
 		Mat.PYRE_SAND:
 			var fl: int = (shimmer + shade) & 31
 			if fl > 22:

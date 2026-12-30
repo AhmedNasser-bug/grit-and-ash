@@ -31,27 +31,47 @@ var parts: Array[Part] = []
 var initial_total_pixels: int = 0
 var remaining_pixels: int = 0
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
+var _palette: Dictionary = {
+	"outer": Color(0.46, 0.20, 0.15),
+	"core": Color(0.24, 0.11, 0.10),
+	"trim": Color(0.68, 0.44, 0.28),
+	"molten": Color(1.0, 0.56, 0.14),
+	"ghost_edge": Color(0.65, 0.34, 0.26, 0.46),
+	"blade": Color(0.56, 0.27, 0.19),
+	"blade_edge": Color(1.0, 0.62, 0.24),
+}
+var _weapon_style: String = "greatsword"
 
 func _init() -> void:
 	_rng.seed = 20261229
 	_build_parts()
 	reset()
 
+func set_boss_palette(pal: Dictionary, w_style: String = "greatsword") -> void:
+	_palette = pal.duplicate()
+	_weapon_style = w_style
+	_build_parts()
+	reset()
+
 func _build_parts() -> void:
 	parts.clear()
-	# Painter's order: back legs -> back arm -> torso (with tabard/furnace core) -> head -> front legs -> front arm
-	parts.append(_make_limb("l_thigh", 9, 17, Vector2(4.5, 1.5), "hip", "l_knee", 3.6, 3.0, Color(0.24, 0.12, 0.11), Color(0.14, 0.07, 0.07), true))
-	parts.append(_make_limb("l_shin", 9, 17, Vector2(4.5, 1.5), "l_knee", "l_foot", 3.1, 2.5, Color(0.28, 0.14, 0.12), Color(0.16, 0.08, 0.08), true))
-	parts.append(_make_limb("l_uarm", 9, 14, Vector2(4.5, 1.5), "l_sh", "l_elbow", 3.3, 2.7, Color(0.26, 0.13, 0.12), Color(0.16, 0.08, 0.08), false))
-	parts.append(_make_limb("l_farm", 8, 14, Vector2(4.0, 1.5), "l_elbow", "l_hand", 2.8, 2.4, Color(0.30, 0.16, 0.14), Color(0.18, 0.09, 0.08), false))
+	var outer_c: Color = _palette.get("outer", Color(0.46, 0.20, 0.15)) as Color
+	var core_c: Color = _palette.get("core", Color(0.24, 0.11, 0.10)) as Color
+	var back_o: Color = outer_c.darkened(0.42)
+	var back_c: Color = core_c.darkened(0.35)
+	# Painter's order: back legs -> back arm -> torso -> head -> front legs -> front arm
+	parts.append(_make_limb("l_thigh", 9, 17, Vector2(4.5, 1.5), "hip", "l_knee", 3.6, 3.0, back_o, back_c, true))
+	parts.append(_make_limb("l_shin", 9, 17, Vector2(4.5, 1.5), "l_knee", "l_foot", 3.1, 2.5, back_o.lightened(0.08), back_c, true))
+	parts.append(_make_limb("l_uarm", 9, 14, Vector2(4.5, 1.5), "l_sh", "l_elbow", 3.3, 2.7, back_o, back_c, false))
+	parts.append(_make_limb("l_farm", 8, 14, Vector2(4.0, 1.5), "l_elbow", "l_hand", 2.8, 2.4, back_o.lightened(0.10), back_c, false))
 
 	parts.append(_make_torso())
 	parts.append(_make_head())
 
-	parts.append(_make_limb("r_thigh", 10, 17, Vector2(5.0, 1.5), "hip", "r_knee", 4.0, 3.3, Color(0.42, 0.19, 0.15), Color(0.24, 0.11, 0.10), true))
-	parts.append(_make_limb("r_shin", 10, 17, Vector2(5.0, 1.5), "r_knee", "r_foot", 3.5, 2.8, Color(0.48, 0.22, 0.16), Color(0.26, 0.13, 0.11), true))
-	parts.append(_make_limb("r_uarm", 10, 14, Vector2(5.0, 1.5), "r_sh", "r_elbow", 3.8, 3.0, Color(0.40, 0.19, 0.15), Color(0.24, 0.12, 0.11), false))
-	parts.append(_make_limb("r_farm", 9, 14, Vector2(4.5, 1.5), "r_elbow", "r_hand", 3.2, 2.6, Color(0.48, 0.24, 0.17), Color(0.26, 0.14, 0.12), false))
+	parts.append(_make_limb("r_thigh", 10, 17, Vector2(5.0, 1.5), "hip", "r_knee", 4.0, 3.3, outer_c, core_c, true))
+	parts.append(_make_limb("r_shin", 10, 17, Vector2(5.0, 1.5), "r_knee", "r_foot", 3.5, 2.8, outer_c.lightened(0.12), core_c, true))
+	parts.append(_make_limb("r_uarm", 10, 14, Vector2(5.0, 1.5), "r_sh", "r_elbow", 3.8, 3.0, outer_c, core_c, false))
+	parts.append(_make_limb("r_farm", 9, 14, Vector2(4.5, 1.5), "r_elbow", "r_hand", 3.2, 2.6, outer_c.lightened(0.12), core_c, false))
 
 	initial_total_pixels = 0
 	for p: Part in parts:
@@ -300,11 +320,11 @@ func carve_for_hp(
 		part.alive[idx] = 0
 		var roff: int = idx * 4
 		if part.base_outline[idx] == 1:
-			# Haunted ember-ash contour ghost pixel preserves boss silhouette!
-			part.rgba[roff] = 165
-			part.rgba[roff + 1] = 86
-			part.rgba[roff + 2] = 66
-			part.rgba[roff + 3] = 108
+			var ge: Color = _palette.get("ghost_edge", Color(0.65, 0.34, 0.26, 0.46)) as Color
+			part.rgba[roff] = clampi(int(roundf(ge.r * 255.0)), 0, 255)
+			part.rgba[roff + 1] = clampi(int(roundf(ge.g * 255.0)), 0, 255)
+			part.rgba[roff + 2] = clampi(int(roundf(ge.b * 255.0)), 0, 255)
+			part.rgba[roff + 3] = clampi(int(roundf(ge.a * 255.0)), 0, 255)
 		else:
 			# Faint translucent smoke interior lets background show through craters
 			part.rgba[roff] = 42
@@ -370,24 +390,60 @@ func draw_body(canvas: CanvasItem, joints: Dictionary, opts: Dictionary) -> void
 		canvas.draw_texture_rect(p.tex, dest_rect, false, tint)
 	canvas.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	# Colossal notched rust greatsword along weapon bone (dimmed/ghosted once collapsed!)
+	# Boss signature weapon along weapon bone (dimmed/ghosted once collapsed!)
 	var wp: Vector2 = Vector2(-w_dir.y, w_dir.x) * (3.6 * scale_h * 0.58)
-	var b_col: Color = Color(0.56, 0.28, 0.20) if phase == 1 else Color(1.0, 0.44, 0.14)
+	var b_base: Color = _palette.get("blade", Color(0.56, 0.28, 0.20)) as Color
+	var b_edge: Color = _palette.get("blade_edge", Color(1.0, 0.62, 0.24)) as Color
+	var b_col: Color = b_base if phase == 1 else b_edge
 	if collapsed:
-		b_col = Color(0.36, 0.22, 0.20, 0.62)
+		b_col = Color(b_base.r * 0.65, b_base.g * 0.65, b_base.b * 0.65, 0.60)
 	if flash:
 		b_col = Color.WHITE
-	var blade: PackedVector2Array = PackedVector2Array([
-		w_base + wp,
-		w_tip + wp * 0.72,
-		w_tip + w_dir * 12.0,
-		w_tip - wp * 0.72,
-		w_base - wp,
-	])
-	canvas.draw_colored_polygon(blade, b_col)
-	var g_col: Color = Color(0.32, 0.28, 0.26) if not flash else Color.WHITE
-	canvas.draw_line(w_base + wp * 2.2, w_base - wp * 2.2, g_col, 3.8)
-	canvas.draw_line(w_base, w_base - w_dir * 16.0, g_col, 3.2)
-	canvas.draw_circle(w_base - w_dir * 18.0, 3.2, Color(0.76, 0.56, 0.26) if not flash else Color.WHITE)
-	if phase == 2 and not flash:
-		canvas.draw_line(w_base, w_tip, Color(1.0, 0.88, 0.34, 0.92), 2.4)
+	if _weapon_style == "warhammer":
+		canvas.draw_line(w_base - w_dir * 12.0, w_tip, Color(0.32, 0.24, 0.18) if not flash else Color.WHITE, 4.4)
+		var mh: PackedVector2Array = PackedVector2Array([
+			w_tip + wp * 2.2 - w_dir * 10.0,
+			w_tip + wp * 2.2 + w_dir * 12.0,
+			w_tip - wp * 2.2 + w_dir * 12.0,
+			w_tip - wp * 2.2 - w_dir * 10.0,
+		])
+		canvas.draw_colored_polygon(mh, b_col)
+		if phase == 2 and not flash:
+			canvas.draw_polyline(mh, b_edge, 2.2)
+	elif _weapon_style == "scythes":
+		canvas.draw_line(w_base - w_dir * 10.0, w_tip, Color(0.28, 0.26, 0.34) if not flash else Color.WHITE, 3.0)
+		var sy: PackedVector2Array = PackedVector2Array([
+			w_tip,
+			w_tip + w_dir * 14.0 + wp * 2.4,
+			w_tip - w_dir * 6.0 + wp * 4.4,
+			w_tip - w_dir * 8.0 + wp * 2.0,
+		])
+		canvas.draw_colored_polygon(sy, b_col)
+		if not flash:
+			canvas.draw_line(w_tip, w_tip - w_dir * 6.0 + wp * 4.4, b_edge, 2.0)
+	elif _weapon_style == "spear":
+		canvas.draw_line(w_base - w_dir * 16.0, w_tip, Color(0.38, 0.30, 0.26) if not flash else Color.WHITE, 3.2)
+		var sp: PackedVector2Array = PackedVector2Array([
+			w_tip + w_dir * 22.0,
+			w_tip + wp * 1.4,
+			w_tip - w_dir * 6.0,
+			w_tip - wp * 1.4,
+		])
+		canvas.draw_colored_polygon(sp, b_col)
+		if not flash:
+			canvas.draw_line(w_tip - w_dir * 4.0, w_tip + w_dir * 22.0, b_edge, 2.0)
+	else:
+		var blade: PackedVector2Array = PackedVector2Array([
+			w_base + wp,
+			w_tip + wp * 0.72,
+			w_tip + w_dir * 12.0,
+			w_tip - wp * 0.72,
+			w_base - wp,
+		])
+		canvas.draw_colored_polygon(blade, b_col)
+		var g_col: Color = Color(0.32, 0.28, 0.26) if not flash else Color.WHITE
+		canvas.draw_line(w_base + wp * 2.2, w_base - wp * 2.2, g_col, 3.8)
+		canvas.draw_line(w_base, w_base - w_dir * 16.0, g_col, 3.2)
+		canvas.draw_circle(w_base - w_dir * 18.0, 3.2, (_palette.get("trim", Color(0.76, 0.56, 0.26)) as Color) if not flash else Color.WHITE)
+		if phase == 2 and not flash:
+			canvas.draw_line(w_base, w_tip, b_edge, 2.4)

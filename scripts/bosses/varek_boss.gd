@@ -12,8 +12,9 @@ signal boss_collapsed()
 signal boss_pixels_carved(carved_points: Array, hit_dir: Vector2)
 signal boss_sand_shed(world_pos: Vector2, count: int, dir: Vector2, speed_min: float, speed_max: float)
 signal boss_defeated()
+signal boss_ai_adapted(tag: String)
+signal boss_shard_fired(origin: Vector2, dir: float, speed: float, dmg: float, col: Color)
 
-# TITAN-PLUS SCALE: ~120px tall vs 44px Ashborn player (~2.72x — slightly taller than SF2 Titan!)
 const FLOOR_Y: float = 236.0
 const LEFT_X: float = 76.0
 const RIGHT_X: float = 784.0
@@ -31,12 +32,29 @@ enum State {
 	TITAN_CHARGE,
 	LOW_SWEEP,
 	LEAP_SLAM,
+	GUARD,
+	FEINT_GRAB,
+	ANTI_AIR,
+	SHARD_VOLLEY,
 	RECOVER,
 	STAGGERED,
 	PHASE2_ROAR,
 	COLLAPSED,
 	DEAD,
 }
+
+var boss_index: int = 0
+var boss_profile: Dictionary = {}
+var boss_scale_h: float = SCALE_H
+var boss_weapon_len: float = WEAPON_LEN
+var ai_archetype: String = "knight"
+var is_endless: bool = false
+var endless_wave: int = 0
+var mutator_id: String = "none"
+var _delay_bonus: int = 0
+var _last_attack_high: bool = false
+var _player_airborne_hint: bool = false
+var ai: TacticalAI = TacticalAI.new()
 
 var state: State = State.INTRO
 var facing: int = -1
@@ -114,15 +132,39 @@ func _init_poses() -> void:
 	_poses["collapsed"] = SkeletonRig.Pose.make(3, 14.5, 118, 132, 32, 82, 58, 92, -62, 78, 66, 62, 92)
 	_poses["roar"] = SkeletonRig.Pose.make(0, -1, 198, 202, -36, 150, 142, 166, -26, 8, 26, 18, 228)
 
+func load_boss_profile(b_idx: int, wave: int = 0, mut: String = "none") -> void:
+	boss_index = clampi(b_idx, 0, BossRoster.count() - 1)
+	boss_profile = BossRoster.get_boss(boss_index)
+	is_endless = wave > 0
+	endless_wave = wave
+	mutator_id = mut
+	boss_scale_h = float(boss_profile.get("scale_h", SCALE_H))
+	boss_weapon_len = float(boss_profile.get("weapon_len", 38.0)) * boss_scale_h
+	ai_archetype = String(boss_profile.get("ai_archetype", "knight"))
+	pixel_body.set_boss_palette(boss_profile.get("palette", {}) as Dictionary, String(boss_profile.get("weapon_style", "greatsword")))
+	reset_for_fight()
+
+func set_player_context(airborne: bool) -> void:
+	_player_airborne_hint = airborne
+
 func reset_for_fight() -> void:
-	max_hp = roundf(1400.0 * GameState.get_cycle_hp_mult())
+	if boss_profile.is_empty():
+		boss_profile = BossRoster.get_boss(boss_index)
+		boss_scale_h = float(boss_profile.get("scale_h", SCALE_H))
+		boss_weapon_len = float(boss_profile.get("weapon_len", 38.0)) * boss_scale_h
+		ai_archetype = String(boss_profile.get("ai_archetype", "knight"))
+	var mut_d: Dictionary = BossRoster.get_mutator(endless_wave if is_endless else 1)
+	var wave_hp_mult: float = pow(1.24, float(maxi(0, endless_wave - 1))) if is_endless else 1.0
+	var wave_dmg_mult: float = pow(1.12, float(maxi(0, endless_wave - 1))) if is_endless else 1.0
+	var wave_spd_mult: float = minf(1.38, 1.0 + float(maxi(0, endless_wave - 1)) * 0.04) if is_endless else 1.0
+	max_hp = roundf(1400.0 * float(boss_profile.get("hp_mult", 1.0)) * GameState.get_cycle_hp_mult() * wave_hp_mult * float(mut_d["hp"]))
 	hp = max_hp
-	base_damage = 22.0 * GameState.get_cycle_dmg_mult()
-	speed_mult = GameState.get_cycle_speed_mult()
+	base_damage = 22.0 * float(boss_profile.get("dmg_mult", 1.0)) * GameState.get_cycle_dmg_mult() * wave_dmg_mult * float(mut_d["dmg"])
+	speed_mult = clampf(float(boss_profile.get("speed_mult", 1.0)) * GameState.get_cycle_speed_mult() * wave_spd_mult * float(mut_d["spd"]), 0.85, 1.85)
 	phase = 1
 	phase2_triggered = false
 	collapsed_triggered = false
-	max_poise = 140.0 * (1.0 + float(GameState.selected_cycle - 1) * 0.18)
+	max_poise = 140.0 * float(boss_profile.get("poise_mult", 1.0)) * (1.0 + float(GameState.selected_cycle - 1) * 0.18)
 	poise = max_poise
 	poise_regen_delay = 0
 	shock_buildup = 0.0
@@ -134,6 +176,8 @@ func reset_for_fight() -> void:
 	_attack_emitted = false
 	_pattern_index = 0
 	_step_tick = 0
+	_delay_bonus = 0
+	_last_attack_high = false
 	_swing_smear_timer = 0.0
 	position = Vector2(560.0, FLOOR_Y)
 	velocity = Vector2.ZERO
@@ -141,13 +185,14 @@ func reset_for_fight() -> void:
 	state = State.INTRO
 	state_frame = 0
 	intro_frames = 40
+	ai.reset()
 	_current_pose = _poses["idle"]
-	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, WEAPON_LEN, 0.0, "")
+	_joints = SkeletonRig.evaluate(_current_pose, boss_scale_h, facing, boss_weapon_len, 0.0, "")
 	pixel_body.reset()
 	queue_redraw()
 
 func get_hurtboxes() -> Dictionary:
-	return SkeletonRig.get_hurtboxes(_joints, position, SCALE_H)
+	return SkeletonRig.get_hurtboxes(_joints, position, boss_scale_h)
 
 func get_hurtbox() -> Rect2:
 	var hb: Dictionary = get_hurtboxes()
@@ -407,7 +452,86 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 				state = State.RECOVER
 				state_frame = 0
 				recover_frames = _scaled_frames(38)
+				_delay_bonus = 0
 			velocity.x = lerpf(velocity.x, 0.0, 0.20)
+		State.GUARD:
+			# Mirror-guard blocks light spam & ripostes!
+			target_pose = _poses["hi_wind"]
+			velocity.x = lerpf(velocity.x, 0.0, 0.30)
+			if state_frame >= _scaled_frames(26):
+				state = State.COMBO_1_HIGH
+				state_frame = 0
+		State.FEINT_GRAB:
+			# Brief Gold parry-bait flash -> switches to unblockable Crimson slam!
+			var sf: int = _scaled_frames(32) + _delay_bonus
+			if state_frame == 1:
+				facing = 1 if dist_x >= 0.0 else -1
+				active_telegraph = "gold"
+				_attack_emitted = false
+				boss_telegraph.emit("gold", position + Vector2(float(facing) * 40.0, -90.0))
+			elif state_frame == _scaled_frames(11):
+				active_telegraph = "crimson"
+				boss_telegraph.emit("crimson", position + Vector2(0.0, -130.0))
+			if state_frame < sf:
+				target_pose = _poses["ov_wind"]
+			else:
+				target_pose = _poses["ov_slam"]
+				blend_speed = 0.72
+			if state_frame == sf and not _attack_emitted:
+				_attack_emitted = true
+				active_telegraph = ""
+				_swing_smear_type = "overhead"
+				_swing_smear_timer = 0.22
+				_emit_bone_strike("weapon", base_damage * 1.32, "crimson", "high", "parry_bait", Vector2(float(facing) * 195.0, -125.0), true)
+			if state_frame >= sf + 24:
+				state = State.RECOVER
+				state_frame = 0
+				recover_frames = _scaled_frames(34)
+				_delay_bonus = 0
+			velocity.x = lerpf(velocity.x, 0.0, 0.22)
+		State.ANTI_AIR:
+			var sa_f: int = _scaled_frames(14)
+			if state_frame == 1:
+				facing = 1 if dist_x >= 0.0 else -1
+				active_telegraph = "gold"
+				_attack_emitted = false
+				boss_telegraph.emit("gold", position + Vector2(float(facing) * 32.0, -122.0))
+			if state_frame < sa_f:
+				target_pose = _poses["lo_wind"]
+			else:
+				target_pose = _poses["roar"]
+				blend_speed = 0.70
+			if state_frame == sa_f and not _attack_emitted:
+				_attack_emitted = true
+				active_telegraph = ""
+				_swing_smear_type = "overhead"
+				_swing_smear_timer = 0.20
+				_emit_bone_strike("weapon", base_damage * 1.12, "gold", "high", "anti_air", Vector2(float(facing) * 140.0, -165.0), true)
+			if state_frame >= sa_f + 18:
+				state = State.RECOVER
+				state_frame = 0
+				recover_frames = _scaled_frames(28)
+			velocity.x = lerpf(velocity.x, 0.0, 0.24)
+		State.SHARD_VOLLEY:
+			var sv_f: int = _scaled_frames(18)
+			target_pose = _poses["roar"] if state_frame >= sv_f else _poses["mid_wind"]
+			if state_frame == 1:
+				facing = 1 if dist_x >= 0.0 else -1
+				active_telegraph = "cyan"
+				_attack_emitted = false
+				boss_telegraph.emit("cyan", position + Vector2(float(facing) * 36.0, -80.0))
+			if state_frame == sv_f and not _attack_emitted:
+				_attack_emitted = true
+				active_telegraph = ""
+				var p_col: Color = (boss_profile.get("palette", {}) as Dictionary).get("molten", Color(0.45, 0.90, 1.0)) as Color
+				boss_shard_fired.emit(position + Vector2(float(facing) * 38.0, -68.0), float(facing), 265.0, base_damage * 0.65, p_col)
+				if phase == 2:
+					boss_shard_fired.emit(position + Vector2(float(facing) * 38.0, -34.0), float(facing), 225.0, base_damage * 0.55, p_col)
+			if state_frame >= sv_f + 20:
+				state = State.RECOVER
+				state_frame = 0
+				recover_frames = _scaled_frames(24)
+			velocity.x = lerpf(velocity.x, 0.0, 0.25)
 		State.TITAN_CHARGE:
 			# SF2 TITAN SHOULDER / HEADBUTT RUSH — Roll through ↘ or flip over ↗!
 			var sc: int = _scaled_frames(24)
@@ -532,31 +656,39 @@ func step_tick(dt: float, player_pos: Vector2) -> void:
 		velocity.y = 0.0
 
 	_current_pose = SkeletonRig.lerp_pose(_current_pose, target_pose, blend_speed)
-	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, WEAPON_LEN, hit_recoil, recoil_zone)
+	_joints = SkeletonRig.evaluate(_current_pose, boss_scale_h, facing, boss_weapon_len, hit_recoil, recoil_zone)
 	queue_redraw()
 
 func _emit_bone_strike(limb: String, dmg: float, telegraph: String, zone_type: String, cause_id: String, knock_vec: Vector2, knockdown: bool) -> void:
 	_current_pose = SkeletonRig.lerp_pose(_current_pose, _poses["hi_strike"] if limb == "weapon" and zone_type == "high" else _current_pose, 0.5)
-	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, WEAPON_LEN, 0.0, "")
-	var seg: Dictionary = SkeletonRig.get_strike_segment(_joints, position, limb, SCALE_H * 0.55)
+	_joints = SkeletonRig.evaluate(_current_pose, boss_scale_h, facing, boss_weapon_len, 0.0, "")
+	var seg: Dictionary = SkeletonRig.get_strike_segment(_joints, position, limb, boss_scale_h * 0.55)
 	boss_strike_segment.emit(seg["a"] as Vector2, seg["b"] as Vector2, float(seg["radius"]), dmg, telegraph, zone_type, cause_id, knock_vec, knockdown)
 
 func _choose_next_attack(abs_dx: float) -> void:
 	_pattern_index += 1
-	if phase == 2 and abs_dx > 160.0 and _pattern_index % 2 == 0:
-		state = State.LEAP_SLAM
-	elif abs_dx > 155.0:
-		state = State.TITAN_CHARGE
-	else:
-		var pick: int = _pattern_index % 4
-		if pick == 0:
-			state = State.COMBO_1_HIGH
-		elif pick == 1:
+	var dec: Dictionary = ai.choose_decision(ai_archetype, abs_dx, phase, _player_airborne_hint, _last_attack_high, is_endless, endless_wave)
+	var act: String = String(dec["action"])
+	_delay_bonus = int(dec["delay_bonus"])
+	var tag: String = String(dec["tag"])
+	if tag != "":
+		boss_ai_adapted.emit(tag)
+	match act:
+		"anti_air": state = State.ANTI_AIR
+		"guard": state = State.GUARD
+		"feint_grab": state = State.FEINT_GRAB
+		"shard_volley": state = State.SHARD_VOLLEY
+		"leap_slam": state = State.LEAP_SLAM
+		"charge": state = State.TITAN_CHARGE
+		"sweep":
 			state = State.LOW_SWEEP
-		elif pick == 2:
-			state = State.TITAN_CHARGE
-		else:
+			_last_attack_high = false
+		"overhead":
+			state = State.COMBO_3_DELAYED
+			_last_attack_high = true
+		_:
 			state = State.COMBO_1_HIGH
+			_last_attack_high = true
 	state_frame = 0
 
 func _draw() -> void:
@@ -564,7 +696,7 @@ func _draw() -> void:
 		return
 
 	pixel_body.draw_body(self, _joints, {
-		"scale_h": SCALE_H,
+		"scale_h": boss_scale_h,
 		"facing": facing,
 		"flash": hit_flash_frames > 0,
 		"phase": phase,

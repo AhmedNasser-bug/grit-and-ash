@@ -49,7 +49,7 @@ func _run_tests() -> void:
 	_assert(not bool(gs.call("buy_stat", "attack_power")) and int(gs.call("get_stat_level", "attack_power")) == 5, "6th attack_power blocked by Boss 1 cap")
 	_assert(bool(gs.call("is_move_boss_locked", "shatter_finisher")) and not bool(gs.call("buy_move", "shatter_finisher")), "shatter_finisher locked until Boss 1 defeated")
 	gs.call("record_victory")
-	_assert(int(gs.get("highest_cycle_unlocked")) == 2 and int(gs.call("get_stat_boss_cap", "attack_power")) == 10, "beating Boss 1 raises attack_power cap to 10")
+	_assert(int(gs.call("get_effective_boss_tier")) == 2 and int(gs.call("get_stat_boss_cap", "attack_power")) == 10, "beating Boss 1 raises effective boss tier to 2 and attack_power cap to 10")
 	_assert(bool(gs.call("buy_stat", "attack_power")) and int(gs.call("get_stat_level", "attack_power")) == 6, "6th attack_power succeeds after Boss 1 defeat")
 	_assert(bool(gs.call("buy_move", "shatter_finisher")), "shatter_finisher unlocks after Boss 1 defeat")
 	# Restore state for save/load round-trip test below
@@ -203,6 +203,33 @@ func _run_tests() -> void:
 		crucible_check(arena)
 		arena.queue_free()
 
+	# 8. Beta 1.0 Systems Verification (6 weapons, 4 enchants, SkillTreeGenerator, 5 bosses, TacticalAI, Endless)
+	gs.call("reset_save")
+	var stg: Script = load("res://scripts/progression/skill_tree_generator.gd") as Script
+	var t1_nodes: Array = stg.call("build_tree", 1) as Array
+	var t7_nodes: Array = stg.call("build_tree", 7) as Array
+	_assert(t1_nodes.size() >= 28, "SkillTreeGenerator builds >=28 core nodes (got %d)" % t1_nodes.size())
+	_assert(t7_nodes.size() > t1_nodes.size(), "SkillTreeGenerator dynamically expands Ascension outer ring for Tier 7")
+	var w_defs: Array = gs.get("WEAPON_DEFS") as Array
+	var e_defs: Array = gs.get("ENCHANT_DEFS") as Array
+	_assert(w_defs.size() == 6, "All 6 weapons registered in GameState")
+	_assert(e_defs.size() >= 5, "All 4 elemental enchantments (+none) registered")
+	_assert(int(gs.call("get_combo_max_hits")) == 3, "Base combo max hits is 3")
+	gs.call("add_sand", 50000.0)
+	gs.call("buy_stat", "combo_depth")
+	_assert(int(gs.call("get_combo_max_hits")) == 4, "combo_depth extends max combo chain")
+	var fd_scythe: Object = fd_script.call("get_attack", "scythe_l4", 1.25)
+	_assert(String(fd_scythe.get("weapon")) == "scythes", "FrameData supports Twin Scythes 4th combo hit")
+	var fd_hammer: Object = fd_script.call("get_attack", "hammer_ex", 1.0)
+	_assert(bool(fd_hammer.get("is_ex")), "FrameData supports Warhammer EX")
+	var br_script: Script = load("res://scripts/bosses/boss_roster.gd") as Script
+	_assert(int(br_script.call("count")) == 5, "BossRoster has all 5 dark-fantasy bosses")
+	var ai_script: Script = load("res://scripts/bosses/tactical_ai.gd") as Script
+	var tai: Object = ai_script.new()
+	for k: int in range(10):
+		tai.call("record_player_action", "roll")
+	var hab: Dictionary = tai.call("get_habits") as Dictionary
+	_assert(float(hab["roll"]) >= 0.9, "TacticalAI detects roll spam habit")
 	gs.call("reset_save")
 
 	print("Passed: %d | Failed: %d" % [_passed, _failures.size()])

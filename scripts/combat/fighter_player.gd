@@ -76,7 +76,11 @@ var touch_dir_vec: Vector2 = Vector2.ZERO
 var touch_hold_block: bool = false
 var input_enabled: bool = true
 
-# Double-tap dash detection (keyboard)
+var _slash_ribbons: Array[Dictionary] = []
+var _second_wind_used: bool = false
+var _squash: float = 0.0
+var _sash_pts: Array[Vector2] = []
+var _prev_on_ground: bool = true
 var _last_tap_dir: int = 0
 var _last_tap_timer: float = 0.0
 
@@ -176,12 +180,25 @@ func reset_for_fight() -> void:
 	_current_pose = _poses["idle"]
 	_joints = SkeletonRig.evaluate(_current_pose, SCALE_H, facing, _get_weapon_len(), 0.0, "")
 	_scarf_pts.clear()
+	_sash_pts.clear()
+	_slash_ribbons.clear()
+	_second_wind_used = false
+	_squash = 0.0
+	_prev_on_ground = true
 	for i: int in range(6):
 		_scarf_pts.append(Vector2(-float(i) * 4.5, -34.0))
+		_sash_pts.append(Vector2(-float(i) * 3.8, -16.0))
 	queue_redraw()
 
 func _get_weapon_len() -> float:
-	return 34.0 if current_weapon == "greatsword" else 10.0
+	var reach: float = GameState.get_player_reach_mult()
+	match current_weapon:
+		"greatsword": return 34.0 * reach
+		"spear": return 44.0 * reach
+		"warhammer": return 32.0 * reach
+		"scythes": return 26.0 * reach
+		"chakram": return 30.0 * reach
+		_: return 10.0 * reach
 
 func get_current_enchant() -> String:
 	return GameState.get_weapon_enchant(current_weapon)
@@ -555,7 +572,7 @@ func _try_consume_buffer(dir: Vector2, rel_x: float, boss_x: float, boss_can_be_
 		"ex":
 			if GameState.has_move("shatter_finisher") and ex_meter >= 100.0:
 				ex_meter = 0.0
-				_start_attack("gauntlet_ex" if current_weapon == "gauntlets" else "sword_ex", boss_x)
+				_start_attack(FrameData.weapon_prefix(current_weapon) + "_ex", boss_x)
 				return true
 		"parry":
 			if on_ground and parry_cooldown <= 0:
@@ -572,23 +589,23 @@ func _try_consume_buffer(dir: Vector2, rel_x: float, boss_x: float, boss_can_be_
 				return true
 		"weapon":
 			player_interaction.emit()
+			var w_prefix: String = FrameData.weapon_prefix(current_weapon)
 			if not on_ground:
-				_start_attack("gauntlet_air" if current_weapon == "gauntlets" else "sword_air", boss_x)
+				_start_attack(w_prefix + "_air", boss_x)
 				return true
 			if rel_x > 0.45 and absf(boss_x - position.x) <= 58.0 and boss_can_be_thrown:
 				player_throw_attempt.emit(position, facing)
 				_start_attack("throw_slam", boss_x)
 				state = State.THROW
 				return true
-			var w_prefix: String = "gauntlet_" if current_weapon == "gauntlets" else "sword_"
 			if dir.y < -0.45:
-				_start_attack(w_prefix + "up", boss_x)
+				_start_attack(w_prefix + "_up", boss_x)
 			elif dir.y > 0.45:
-				_start_attack(w_prefix + "down", boss_x)
+				_start_attack(w_prefix + "_down", boss_x)
 			elif rel_x > 0.45:
-				_start_attack(w_prefix + "fwd", boss_x)
+				_start_attack(w_prefix + "_fwd", boss_x)
 			elif rel_x < -0.45:
-				_start_attack(w_prefix + "back", boss_x)
+				_start_attack(w_prefix + "_back", boss_x)
 			else:
 				_start_attack(_next_light_id(), boss_x)
 			return true
@@ -626,29 +643,24 @@ func _try_cancel_attack(boss_x: float) -> void:
 		_buffer_action = ""
 		_buffer_frames = 0
 		ex_meter = 0.0
-		_start_attack("gauntlet_ex" if current_weapon == "gauntlets" else "sword_ex", boss_x)
+		_start_attack(FrameData.weapon_prefix(current_weapon) + "_ex", boss_x)
 		return
-	if act == "weapon" and (GameState.has_move("cancel_chains") or active_attack.is_ex or active_attack.id.ends_with("l1") or active_attack.id.ends_with("l2")):
+	if act == "weapon" and (GameState.has_move("cancel_chains") or active_attack.is_ex or active_attack.id.contains("_l")):
 		var next_id: String = _next_light_id()
-		if active_attack.cancel_into.has(next_id):
-			_buffer_action = ""
-			_buffer_frames = 0
-			_start_attack(next_id, boss_x)
+		_buffer_action = ""
+		_buffer_frames = 0
+		_start_attack(next_id, boss_x)
 
 func _next_light_id() -> String:
-	combo_reset_timer = 36
-	if current_weapon == "gauntlets":
-		combo_step = (combo_step % 3) + 1
-		if combo_step == 1:
-			return "gauntlet_l1"
-		elif combo_step == 2:
-			return "gauntlet_l2"
-		return "gauntlet_l3"
-	combo_step = (combo_step % 2) + 1
-	return "sword_l1" if combo_step == 1 else "sword_l2"
+	combo_reset_timer = 40
+	var max_hits: int = GameState.get_combo_max_hits()
+	var pref: String = FrameData.weapon_prefix(current_weapon)
+	combo_step = (combo_step % max_hits) + 1
+	return "%s_l%d" % [pref, combo_step]
 
 func _start_attack(attack_id: String, boss_x: float) -> void:
-	var spec: FrameData.AttackSpec = FrameData.get_attack(attack_id, GameState.get_player_speed_mult())
+	var sw: float = GameState.get_player_swiftness_mult()
+	var spec: FrameData.AttackSpec = FrameData.get_attack(attack_id, sw)
 	if not spec.is_ex and stamina < maxf(3.0, spec.stamina_cost * 0.45):
 		return
 	if not spec.is_ex:
@@ -659,6 +671,8 @@ func _start_attack(attack_id: String, boss_x: float) -> void:
 	attack_emitted_this_swing = false
 	state = State.ATTACK
 	state_frame = 0
+	if sw >= 1.25:
+		_spawn_afterimage(Color(_get_enchant_color(get_current_enchant()).r, _get_enchant_color(get_current_enchant()).g, _get_enchant_color(get_current_enchant()).b, 0.34))
 	if spec.is_ex:
 		invuln_frames = 24
 		player_sfx.emit("boss_phase2_roar", -6.0, 1.45)
@@ -704,13 +718,21 @@ func on_blocked_hit(stamina_drain: float, chip_dmg: float, knock_dir: float) -> 
 func take_damage(amount: float, knock_vec: Vector2, hit_zone: String = "torso", knockdown: bool = false) -> bool:
 	if state == State.DEAD:
 		return false
-	hp = maxf(0.0, hp - amount)
+	var red_dmg: float = amount * GameState.get_damage_reduction_mult()
+	hp = maxf(0.0, hp - red_dmg)
 	hit_flash_frames = 7
 	hit_recoil = 1.0 if hit_zone == "head" else 0.7
 	recoil_zone = hit_zone
 	velocity = knock_vec
 	active_attack = null
 	if hp <= 0.0:
+		if GameState.has_move("second_wind") and not _second_wind_used:
+			_second_wind_used = true
+			hp = max_hp * 0.35
+			invuln_frames = 45
+			player_sfx.emit("aura_rank_up", 2.0, 1.0)
+			_spawn_afterimage(Color(1.0, 0.90, 0.40, 0.85))
+			return false
 		state = State.DEAD
 		state_frame = 0
 		player_sfx.emit("player_shatter", 2.0, 1.0)
@@ -735,7 +757,29 @@ func _trigger_slash_arc(spec: FrameData.AttackSpec) -> void:
 	_slash_arc_style = spec.arc_style
 	_slash_arc_dir = facing
 	_slash_arc_enchant = get_current_enchant()
-	_slash_arc_timer = 0.16 if spec.is_heavy else 0.11
+	_slash_arc_timer = 0.20 if spec.is_finisher else (0.16 if spec.is_heavy else 0.12)
+	var base_col: Color = _get_enchant_color(_slash_arc_enchant)
+	if _slash_arc_enchant == "none":
+		base_col = spec.slash_color
+	_slash_ribbons.append({
+		"dir": facing,
+		"style": spec.arc_style,
+		"color": base_col,
+		"width": spec.ribbon_width,
+		"radius": (42.0 if spec.is_ex else (34.0 if spec.is_heavy else 26.0)) * GameState.get_player_reach_mult(),
+		"arc_rad": deg_to_rad(spec.ribbon_arc_deg),
+		"life": _slash_arc_timer,
+		"max_life": _slash_arc_timer,
+	})
+	var sw: float = GameState.get_player_swiftness_mult()
+	if spec.weapon == "scythes":
+		player_sfx.emit("slash_scythe", -2.0, clampf(0.92 + (sw - 1.0) * 0.45, 0.8, 1.6))
+	elif spec.weapon == "spear":
+		player_sfx.emit("slash_spear", -2.0, clampf(0.95 + (sw - 1.0) * 0.40, 0.8, 1.6))
+	elif spec.weapon == "warhammer":
+		player_sfx.emit("hammer_quake", -1.0, clampf(0.90 + (sw - 1.0) * 0.25, 0.75, 1.3))
+	elif spec.weapon == "chakram":
+		player_sfx.emit("chakram_whir", -2.0, clampf(0.95 + (sw - 1.0) * 0.45, 0.8, 1.6))
 
 func _spawn_afterimage(col: Color) -> void:
 	_afterimages.append({
@@ -765,12 +809,34 @@ func _update_scarf(dt: float) -> void:
 			1.1 + sin(_anim_time * 9.0 + float(i) * 1.1) * 1.2 - velocity.y * 0.008
 		)
 		_scarf_pts[i] = _scarf_pts[i].lerp(target, clampf(dt * 24.0, 0.0, 1.0))
+	if _sash_pts.size() >= 2:
+		var hip_p: Vector2 = _joints["hip"] as Vector2
+		_sash_pts[0] = hip_p + Vector2(-float(facing) * 2.0, 0.0)
+		for i: int in range(1, _sash_pts.size()):
+			var stgt: Vector2 = _sash_pts[i - 1] + Vector2(
+				-float(facing) * 3.2 - velocity.x * 0.015,
+				1.8 + cos(_anim_time * 7.5 + float(i) * 0.9) * 1.3
+			)
+			_sash_pts[i] = _sash_pts[i].lerp(stgt, clampf(dt * 20.0, 0.0, 1.0))
+	for i: int in range(_slash_ribbons.size() - 1, -1, -1):
+		var sr: Dictionary = _slash_ribbons[i]
+		sr["life"] = float(sr["life"]) - dt
+		if float(sr["life"]) <= 0.0:
+			_slash_ribbons.remove_at(i)
+	if on_ground and not _prev_on_ground:
+		_squash = 0.28
+	_prev_on_ground = on_ground
+	_squash = maxf(0.0, _squash - dt * 2.8)
 
 func _get_enchant_color(enchant_id: String) -> Color:
 	if enchant_id == "pyre":
 		return Color(1.0, 0.48, 0.14)
 	if enchant_id == "cryo":
 		return Color(0.32, 0.90, 1.0)
+	if enchant_id == "volt":
+		return Color(0.68, 0.44, 1.0)
+	if enchant_id == "venom":
+		return Color(0.34, 0.92, 0.48)
 	return Color(0.95, 0.86, 0.68)
 
 func _draw() -> void:
@@ -784,10 +850,13 @@ func _draw() -> void:
 		c.a *= alpha
 		draw_rect(Rect2(offset.x - 6.0, offset.y - 38.0, 12.0, 32.0), c)
 
-	# Flowing SF2 hero scarf
+	# Flowing dual SF2 cloth (headband scarf + waist sash)
 	var scarf_col: Color = Color(0.88, 0.22, 0.20) if hit_flash_frames == 0 else Color.WHITE
 	for i: int in range(_scarf_pts.size() - 1):
 		draw_line(_scarf_pts[i], _scarf_pts[i + 1], scarf_col, maxf(1.4, 4.2 - float(i) * 0.55))
+	var sash_col: Color = (_get_enchant_color(get_current_enchant()) if GameState.get_fighter_evolution_tier() >= 2 else Color(0.68, 0.18, 0.18)) if hit_flash_frames == 0 else Color.WHITE
+	for i: int in range(_sash_pts.size() - 1):
+		draw_line(_sash_pts[i], _sash_pts[i + 1], sash_col, maxf(1.2, 3.0 - float(i) * 0.40))
 
 	SkeletonRig.draw_fighter_rig(self, _joints, {
 		"scale_h": SCALE_H,
@@ -796,6 +865,7 @@ func _draw() -> void:
 		"is_boss": false,
 		"weapon_id": current_weapon,
 		"enchant_color": _get_enchant_color(get_current_enchant()),
+		"evolution_tier": GameState.get_fighter_evolution_tier(),
 		"anim_time": _anim_time,
 	})
 
@@ -804,19 +874,30 @@ func _draw() -> void:
 		draw_arc(Vector2(float(facing) * 12.0, -24.0), 17.0, -1.2, 1.2, 14, Color(1.0, 0.88, 0.28, 0.95), 2.8)
 		draw_circle(Vector2(float(facing) * 14.0, -24.0), 3.2, Color(1.0, 0.96, 0.72, 0.95))
 
-	# Weapon / kick smear arc
-	if _slash_arc_timer > 0.0:
-		var af: float = _slash_arc_timer / 0.16
-		var sc: Color = _get_enchant_color(_slash_arc_enchant)
-		sc.a = clampf(af * 0.92, 0.0, 1.0)
-		var sd: float = float(_slash_arc_dir)
-		if _slash_arc_style in ["cleave", "slash_down", "slash_up", "air_crescent", "ex_guillotine"]:
-			var rad: float = 46.0 if _slash_arc_style == "ex_guillotine" else 34.0
-			var a0: float = -1.3 if sd > 0 else PI - 0.4
-			var a1: float = 0.8 if sd > 0 else PI + 1.3
-			draw_arc(Vector2(sd * 10.0, -24.0), rad, a0, a1, 14, sc, 6.5 * af)
-			draw_arc(Vector2(sd * 10.0, -24.0), rad + 2.0, a0, a1, 14, Color(1.0, 1.0, 0.95, af * 0.8), 2.0)
-		elif _slash_arc_style == "kick_high" or _slash_arc_style == "uppercut":
-			draw_arc(Vector2(sd * 8.0, -26.0), 26.0, -1.5, 0.2, 12, sc, 5.0 * af)
+	# Multi-pass tapered crescent slash ribbons with white razor cores & tip embers!
+	for sr: Dictionary in _slash_ribbons:
+		var af: float = clampf(float(sr["life"]) / maxf(0.01, float(sr["max_life"])), 0.0, 1.0)
+		var sc: Color = sr["color"]
+		var sd: float = float(sr["dir"])
+		var rad: float = float(sr["radius"])
+		var w: float = float(sr["width"])
+		var arc_r: float = float(sr["arc_rad"])
+		var center: Vector2 = Vector2(sd * 9.0, -23.0)
+		var st_s: String = String(sr["style"])
+		if st_s == "jab":
+			var end_pt: Vector2 = center + Vector2(sd * (rad + 14.0), -2.0)
+			draw_line(center, end_pt, Color(sc.r, sc.g, sc.b, 0.45 * af), w * 1.4 * af)
+			draw_line(center + Vector2(sd * 4.0, 0.0), end_pt, Color(1.0, 1.0, 0.96, 0.92 * af), maxf(1.5, w * 0.42 * af))
 		else:
-			draw_line(Vector2(sd * 10.0, -24.0), Vector2(sd * 36.0, -24.0), sc, 5.0 * af)
+			var mid_a: float = (-0.2 if sd > 0.0 else PI + 0.2)
+			if st_s == "slash_up" or st_s == "uppercut" or st_s == "kick_high":
+				mid_a = (-0.75 if sd > 0.0 else PI + 0.75)
+			elif st_s == "low":
+				mid_a = (0.35 if sd > 0.0 else PI - 0.35)
+			var a0: float = mid_a - arc_r * 0.5
+			var a1: float = mid_a + arc_r * 0.5
+			draw_arc(center, rad, a0, a1, 18, Color(sc.r, sc.g, sc.b, 0.36 * af), w * 1.45 * af)
+			draw_arc(center, rad + 1.5, a0, a1, 18, Color(sc.r, sc.g, sc.b, 0.85 * af), w * 0.78 * af)
+			draw_arc(center, rad + 2.8, a0 + 0.12, a1 - 0.12, 16, Color(1.0, 1.0, 0.96, 0.95 * af), maxf(1.4, w * 0.28 * af))
+			var tip_p: Vector2 = center + Vector2(cos(a1), sin(a1)) * (rad + 2.0)
+			draw_circle(tip_p, 2.6 * af + 0.6, Color(1.0, 0.96, 0.80, af))

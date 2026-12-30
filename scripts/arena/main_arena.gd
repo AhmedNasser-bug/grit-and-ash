@@ -22,6 +22,12 @@ const TEX_FLOOR_B: Texture2D = preload("res://assets/stage/floor_b.png")
 const TEX_FLOOR_C: Texture2D = preload("res://assets/stage/floor_c.png")
 const TEX_BALUSTRADE: Texture2D = preload("res://assets/stage/balustrade.png")
 const TEX_ARCH_DOOR: Texture2D = preload("res://assets/stage/arch_door.png")
+const STAGE_BACKDROPS: Dictionary = {
+	"res://assets/stage/stage_spire.png": preload("res://assets/stage/stage_spire.png"),
+	"res://assets/stage/stage_belfry.png": preload("res://assets/stage/stage_belfry.png"),
+	"res://assets/stage/stage_courtyard.png": preload("res://assets/stage/stage_courtyard.png"),
+	"res://assets/stage/stage_throne.png": preload("res://assets/stage/stage_throne.png"),
+}
 
 @onready var cam: Camera2D = $Camera2D
 @onready var sand_world: SandWorld = $SandWorld
@@ -54,9 +60,22 @@ var siphon_sfx_cooldown: float = 0.0
 var hits_since_siphon: int = 0
 
 var molten_waves: Array[Dictionary] = []
+var volt_arcs: Array[Dictionary] = []
+var boss_shards: Array[Dictionary] = []
+var hit_sparks: Array[Dictionary] = []
 var ash_motes: Array[Dictionary] = []
 var _bg_time: float = 0.0
 var touch_pad_pref: bool = true
+
+# Beta 1.0 Gauntlet & Endless Aura Mode
+var endless_wave: int = 1
+var current_mutator: Dictionary = {"id": "none", "label": "STANDARD", "aura": 1.0}
+var aura_score: float = 0.0
+var last_aura_rank: String = "D"
+var pending_next_boss: bool = false
+var next_boss_timer: float = 0.0
+var _gauntlet_boss_idx: int = 0
+var _bot_sera_timer: int = 0
 
 var _demo_mode: bool = false
 var _demo_frame: int = 0
@@ -103,6 +122,8 @@ func _ready() -> void:
 	varek.boss_pixels_carved.connect(_on_boss_pixels_carved)
 	varek.boss_sand_shed.connect(_on_boss_sand_shed)
 	varek.boss_defeated.connect(_on_boss_defeated)
+	varek.boss_ai_adapted.connect(_on_boss_ai_adapted)
+	varek.boss_shard_fired.connect(_on_boss_shard_fired)
 
 	sand_world.siphon_grain_arrived.connect(_on_siphon_grain_arrived)
 	touch.action_triggered.connect(_on_touch_action)
@@ -150,27 +171,119 @@ func start_new_run() -> void:
 	siphon_wait_timer = 0.0
 	hazard_tick_counter = 0
 	hits_since_siphon = 0
+	pending_next_boss = false
+	next_boss_timer = 0.0
+	aura_score = 0.0
+	last_aura_rank = "D"
+	endless_wave = 1
 	molten_waves.clear()
+	volt_arcs.clear()
+	boss_shards.clear()
+	hit_sparks.clear()
+
+	_gauntlet_boss_idx = GameState.current_boss_index
+	if GameState.game_mode == "endless":
+		_gauntlet_boss_idx = 0
+		current_mutator = BossRoster.get_mutator(endless_wave)
+	else:
+		current_mutator = BossRoster.get_mutator(1)
 
 	sand_world.set_cycle_material(GameState.selected_cycle)
+	var b_def: Dictionary = BossRoster.get_boss(_gauntlet_boss_idx)
+	sand_world.set_boss_sand_color(b_def.get("sand_color", Color(0.76, 0.30, 0.18)) as Color)
 	sand_world.clear_world()
 	sand_world.seed_ambient_dunes()
 
 	player.reset_for_fight()
 	player.input_enabled = true
-	varek.reset_for_fight()
+	varek.load_boss_profile(_gauntlet_boss_idx, endless_wave if GameState.game_mode == "endless" else 0, String(current_mutator["id"]))
 
 	crucible.close_overlay()
 	touch.set_controls_visible(touch_pad_pref)
 	hud.visible = true
 	hud.set_touch_enabled_visual(touch_pad_pref)
+	var mtag: String = ("W%d ENDLESS" % endless_wave) if GameState.game_mode == "endless" else ("BOSS %d/%d" % [_gauntlet_boss_idx + 1, BossRoster.count()])
+	hud.set_boss_meta(_gauntlet_boss_idx, String(b_def["name"]), mtag, String(current_mutator.get("label", "")))
 
 	cam.position = Vector2((player.position.x + varek.position.x) * 0.5, ARENA_H * 0.5)
 	cam.zoom = Vector2(0.95, 0.95)
 
-	hud.show_clash(GameState.get_varek_clash_lines(), 2.15)
+	hud.show_clash(BossRoster.get_clash_lines(_gauntlet_boss_idx, GameState.attempts), 2.15)
 	_push_hud_state()
 	queue_redraw()
+
+func advance_to_next_boss() -> void:
+	pending_next_boss = false
+	molten_waves.clear()
+	volt_arcs.clear()
+	boss_shards.clear()
+	hit_sparks.clear()
+	if GameState.game_mode == "endless":
+		endless_wave += 1
+		if endless_wave > GameState.endless_best_wave:
+			GameState.endless_best_wave = endless_wave
+		_gauntlet_boss_idx = (endless_wave - 1) % BossRoster.count()
+		current_mutator = BossRoster.get_mutator(endless_wave)
+	else:
+		if _gauntlet_boss_idx + 1 < BossRoster.count():
+			_gauntlet_boss_idx += 1
+			GameState.current_boss_index = _gauntlet_boss_idx
+		else:
+			_gauntlet_boss_idx = 0
+			GameState.current_boss_index = 0
+			GameState.selected_cycle = mini(GameState.highest_cycle_unlocked, GameState.selected_cycle + 1)
+		current_mutator = BossRoster.get_mutator(1)
+
+	var next_b: Dictionary = BossRoster.get_boss(_gauntlet_boss_idx)
+	sand_world.set_boss_sand_color(next_b.get("sand_color", Color(0.76, 0.30, 0.18)) as Color)
+	sand_world.clear_world()
+	sand_world.seed_ambient_dunes()
+
+	# Heal +45% HP & full stamina surge between gauntlet bosses!
+	player.hp = minf(player.max_hp, player.hp + player.max_hp * 0.45)
+	player.stamina = player.max_stamina
+	player.position = Vector2(290.0, FLOOR_Y)
+	player.velocity = Vector2.ZERO
+	player.input_enabled = true
+	varek.load_boss_profile(_gauntlet_boss_idx, endless_wave if GameState.game_mode == "endless" else 0, String(current_mutator["id"]))
+	var mtag: String = ("W%d ENDLESS" % endless_wave) if GameState.game_mode == "endless" else ("BOSS %d/%d" % [_gauntlet_boss_idx + 1, BossRoster.count()])
+	hud.set_boss_meta(_gauntlet_boss_idx, String(next_b["name"]), mtag, String(current_mutator.get("label", "")))
+	hud.show_clash(BossRoster.get_clash_lines(_gauntlet_boss_idx, GameState.attempts), 1.9)
+	game_phase = Phase.FIGHT
+	AudioSynth.play_sfx("boss_transition", 1.5, 1.0)
+	_push_hud_state()
+
+func get_aura_rank() -> Dictionary:
+	if aura_score >= 220.0: return {"lbl": "SSS", "mult": 2.40, "col": Color(1.0, 0.36, 0.86)}
+	if aura_score >= 145.0: return {"lbl": "SS", "mult": 1.90, "col": Color(1.0, 0.84, 0.24)}
+	if aura_score >= 95.0:  return {"lbl": "S", "mult": 1.55, "col": Color(1.0, 0.56, 0.18)}
+	if aura_score >= 55.0:  return {"lbl": "A", "mult": 1.30, "col": Color(0.36, 0.90, 1.0)}
+	if aura_score >= 28.0:  return {"lbl": "B", "mult": 1.15, "col": Color(0.56, 0.90, 0.44)}
+	if aura_score >= 12.0:  return {"lbl": "C", "mult": 1.05, "col": Color(0.84, 0.82, 0.78)}
+	return {"lbl": "D", "mult": 1.00, "col": Color(0.68, 0.64, 0.60)}
+
+func _add_aura_style(pts: float) -> void:
+	aura_score = minf(300.0, aura_score + pts)
+	var r: Dictionary = get_aura_rank()
+	var rl: String = String(r["lbl"])
+	if rl != last_aura_rank:
+		last_aura_rank = rl
+		if rl in ["S", "SS", "SSS"]:
+			AudioSynth.play_sfx("aura_rank_up", 0.0, 1.05)
+
+func _on_boss_ai_adapted(tag: String) -> void:
+	hud.add_popup(_world_to_hud(varek.position + Vector2(0.0, -116.0)), tag, Color(1.0, 0.46, 0.32), 0.92)
+
+func _on_boss_shard_fired(origin: Vector2, dir: float, speed: float, dmg: float, col: Color) -> void:
+	boss_shards.append({
+		"pos": origin,
+		"dir": dir,
+		"speed": speed,
+		"dmg": dmg,
+		"color": col,
+		"life": 2.4,
+		"hit": false,
+	})
 
 func trigger_slowmo(duration: float, scale_val: float = 0.25) -> void:
 	slowmo_timer = maxf(slowmo_timer, duration)
@@ -300,18 +413,28 @@ func _on_boss_collapsed() -> void:
 func _on_boss_defeated() -> void:
 	run_is_victory = true
 	hitstop_frames = 12
-	trigger_slowmo(0.70, 0.24)
+	trigger_slowmo(0.65, 0.25)
 	add_shake(0.95)
 	trigger_flash(Color(1.0, 0.90, 0.52), 0.50)
 	cam_zoom_punch = 0.10
 	AudioSynth.play_sfx("boss_defeat", 2.5, 1.0)
 	sand_world.spawn_sand_burst(varek.position + Vector2(0.0, -56.0), 36, Vector2(0.0, -0.5), 60.0, 165.0, sand_world.get_default_sand_mat(), PI)
-	# Balanced 10-20 fight victory reward
-	var victory_bonus: float = roundf(220.0 * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult())
+	var cur_b: Dictionary = BossRoster.get_boss(_gauntlet_boss_idx)
+	var rank_m: float = float(get_aura_rank()["mult"])
+	var victory_bonus: float = roundf(220.0 * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult() * rank_m)
 	_award_sand(victory_bonus)
-	GameState.record_victory()
-	hud.show_banner("VAREK SHATTERED! +%s" % GameState.format_num(victory_bonus), Color(1.0, 0.88, 0.32), 2.0)
-	_begin_siphon_transition(1.10)
+	GameState.record_boss_kill(_gauntlet_boss_idx)
+	var next_i: int = (_gauntlet_boss_idx + 1) % BossRoster.count()
+	var interlude: Array = cur_b.get("interlude", ["The titan shatters.", "Another challenger stirs..."]) as Array
+	var i_lines: Array[String] = [String(interlude[0]), String(interlude[1])]
+	hud.show_banner("%s SHATTERED! +%s" % [String(cur_b["short_name"]), GameState.format_num(victory_bonus)], Color(1.0, 0.88, 0.32), 1.65)
+	hud.show_interlude(i_lines, next_i, 2.0)
+	# Seamless Continuous Gauntlet: keep pushing straight to the next boss until you die!
+	pending_next_boss = true
+	next_boss_timer = 1.95
+	game_phase = Phase.SIPHON_WAIT
+	player.input_enabled = false
+	sand_world.start_siphon(_get_vessel_world_pos())
 
 func _on_player_died() -> void:
 	run_is_victory = false
@@ -368,22 +491,33 @@ func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: Fram
 	var poise_dmg: float = spec.poise_dmg * GameState.get_player_poise_mult()
 	var is_head_hit: bool = (hit_zone == "head")
 	var is_shatter: bool = false
+	var is_crit: bool = randf() < GameState.get_crit_chance()
+
+	varek.ai.record_player_action("heavy" if spec.is_heavy else "light")
+	if is_crit:
+		dmg *= 1.85
+		AudioSynth.play_sfx("crit_slash", 0.5, 1.12)
 
 	if is_head_hit:
 		dmg *= 1.60
-		poise_dmg *= 1.50
+		poise_dmg *= 1.50 * GameState.get_shock_mult()
 		trigger_slowmo(0.32, 0.26)
 		cam_zoom_punch = 0.07
 
 	if varek.state == VarekBoss.State.STAGGERED or varek.state == VarekBoss.State.COLLAPSED:
-		dmg *= 1.50
+		dmg *= (1.85 if GameState.has_move("titan_execution") else 1.50)
 	if varek.is_chilled() and spec.is_heavy:
-		dmg *= 2.5
+		dmg *= 2.5 * GameState.get_elemental_mult()
 		is_shatter = true
 		varek.chill_timer = 0.0
 		trigger_slowmo(0.38, 0.25)
 		AudioSynth.play_sfx("cryo_shatter", 2.0, 1.0)
 		hud.add_popup(_world_to_hud(varek.position + Vector2(0.0, -112.0)), "SHATTER!", Color(0.38, 0.95, 1.0), 1.35)
+
+	# Blood-Siphon HP leech!
+	var leech_pct: float = GameState.get_blood_siphon_pct()
+	if leech_pct > 0.0:
+		player.hp = minf(player.max_hp, player.hp + maxf(1.0, dmg * leech_pct))
 
 	var v_hbs: Dictionary = varek.get_hurtboxes()
 	var zone_rect: Rect2 = v_hbs[hit_zone] as Rect2
@@ -393,6 +527,7 @@ func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: Fram
 		clampf(seg_mid.y, zone_rect.position.y, zone_rect.end.y)
 	)
 	var dmg_res: Dictionary = varek.apply_damage(dmg, poise_dmg, float(player.facing) * spec.knockback.x, hit_zone, impact_pos)
+	hit_sparks.append({"pos": impact_pos, "color": Color(1.0, 0.90, 0.42) if is_crit else Color(1.0, 0.96, 0.86), "life": 0.14, "max_life": 0.14, "size": 16.0 if (spec.is_heavy or is_crit) else 10.0})
 
 	run_combo += 1
 	run_combo_timer = 2.1
@@ -401,6 +536,11 @@ func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: Fram
 	if run_combo > GameState.best_combo:
 		GameState.best_combo = run_combo
 
+	_add_aura_style(4.0 + (5.0 if is_crit else 0.0) + (4.0 if spec.is_finisher else 0.0))
+	var ar: Dictionary = get_aura_rank()
+	var aura_earn: float = (0.8 + (0.6 if is_head_hit else 0.0)) * GameState.get_aura_mult() * float(ar["mult"]) * float(current_mutator.get("aura", 1.0))
+	GameState.add_aura(aura_earn)
+
 	if enchant_id == "pyre":
 		sand_world.ignite_area(varek.position.x, 42.0)
 		varek.apply_burn_visual(1.8)
@@ -408,9 +548,19 @@ func _on_player_strike_segment(a: Vector2, b: Vector2, radius: float, spec: Fram
 	elif enchant_id == "cryo":
 		sand_world.freeze_area(varek.position.x, 40.0)
 		varek.apply_chill(3.2)
+	elif enchant_id == "volt":
+		sand_world.electrify_area(varek.position.x, 46.0)
+		AudioSynth.play_sfx("volt_arc", -3.0, 1.0)
+		var arc_to: Vector2 = varek.position + Vector2(randf_range(-28.0, 28.0), randf_range(-105.0, -24.0))
+		volt_arcs.append({"a": impact_pos, "b": arc_to, "life": 0.18, "max_life": 0.18})
+		varek.apply_damage(dmg * 0.22 * GameState.get_elemental_mult(), 4.0, 0.0, "torso", arc_to)
+	elif enchant_id == "venom":
+		sand_world.corrode_area(varek.position.x, 44.0)
+		varek.apply_damage(dmg * 0.18 * GameState.get_elemental_mult(), 2.0, 0.0, "legs", impact_pos)
+		AudioSynth.play_sfx("venom_hiss", -4.0, 1.2)
 
-	# 10-20 fight paced Sand yield per hit!
-	var base_sand: float = (2.2 + dmg * 0.20) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult()
+	var combo_bonus: float = (1.0 + float(GameState.get_stat_level("magnet_siphon")) * 0.15) if run_combo >= 5 else 1.0
+	var base_sand: float = (2.2 + dmg * 0.20) * GameState.get_sand_yield_mult() * GameState.get_cycle_sand_mult() * float(ar["mult"]) * combo_bonus * GameState.get_armor_shear_mult()
 	if is_head_hit:
 		base_sand *= 1.45
 	if varek.state == VarekBoss.State.STAGGERED or varek.state == VarekBoss.State.COLLAPSED:
@@ -567,10 +717,21 @@ func _physics_process(delta: float) -> void:
 		else:
 			player.touch_dir_vec = touch.dir_vec
 			player.touch_hold_block = touch.holding_block
+			if not player.on_ground:
+				varek.set_player_context(true)
+			else:
+				varek.set_player_context(false)
+			if player.state == FighterPlayer.State.ROLL_FWD or player.state == FighterPlayer.State.ROLL_BACK:
+				if player.state_frame == 1:
+					varek.ai.record_player_action("roll")
+			elif player.state == FighterPlayer.State.PARRY_ACTIVE and player.state_frame == 1:
+				varek.ai.record_player_action("parry")
 			player.step_tick(eff_dt, varek.position.x, varek.can_be_thrown())
 			varek.step_tick(eff_dt, player.position)
 			_step_molten_waves(eff_dt)
+			_step_beta_fx(eff_dt)
 			sand_world.step_simulation(delta)
+			aura_score = maxf(0.0, aura_score - delta * 4.5)
 
 			hazard_tick_counter += 1
 			if hazard_tick_counter >= 10:
@@ -580,16 +741,22 @@ func _physics_process(delta: float) -> void:
 		touch.update_state(player.ex_meter >= 100.0, GameState.equipped_weapons.size() >= 2 and GameState.equipped_weapons[1] != "")
 	elif game_phase == Phase.SIPHON_WAIT:
 		sand_world.step_simulation(delta)
-		siphon_wait_timer -= delta
-		if siphon_wait_timer <= 0.0:
-			game_phase = Phase.CRUCIBLE
-			touch.set_controls_visible(false)
-			crucible.open_overlay(run_is_victory, {
-				"harvested": run_sand_harvested,
-				"parries": run_parries,
-				"best_combo": run_best_combo,
-				"boss_hp_pct": varek.get_hp_pct(),
-			})
+		_step_beta_fx(delta)
+		if pending_next_boss:
+			next_boss_timer -= delta
+			if next_boss_timer <= 0.0:
+				advance_to_next_boss()
+		else:
+			siphon_wait_timer -= delta
+			if siphon_wait_timer <= 0.0:
+				game_phase = Phase.CRUCIBLE
+				touch.set_controls_visible(false)
+				crucible.open_overlay(run_is_victory, {
+					"harvested": run_sand_harvested,
+					"parries": run_parries,
+					"best_combo": run_best_combo,
+					"boss_hp_pct": varek.get_hp_pct(),
+				})
 
 	# --- DYNAMIC WIDE SF2 CAMERA ---
 	var sep: float = absf(player.position.x - varek.position.x)
@@ -642,7 +809,36 @@ func _process_boss_dune_hazards() -> void:
 	if int(hz["cryo_count"]) >= 4:
 		varek.apply_chill(0.9)
 
+func _step_beta_fx(dt: float) -> void:
+	for i: int in range(volt_arcs.size() - 1, -1, -1):
+		var va: Dictionary = volt_arcs[i]
+		va["life"] = float(va["life"]) - dt
+		if float(va["life"]) <= 0.0:
+			volt_arcs.remove_at(i)
+	for i: int in range(hit_sparks.size() - 1, -1, -1):
+		var hs: Dictionary = hit_sparks[i]
+		hs["life"] = float(hs["life"]) - dt
+		if float(hs["life"]) <= 0.0:
+			hit_sparks.remove_at(i)
+	for i: int in range(boss_shards.size() - 1, -1, -1):
+		var sh: Dictionary = boss_shards[i]
+		var sp: Vector2 = (sh["pos"] as Vector2) + Vector2(float(sh["dir"]) * float(sh["speed"]) * dt, 0.0)
+		sh["pos"] = sp
+		sh["life"] = float(sh["life"]) - dt
+		if float(sh["life"]) <= 0.0 or sp.x < 20.0 or sp.x > ARENA_W - 20.0:
+			boss_shards.remove_at(i)
+			continue
+		if not bool(sh["hit"]) and Rect2(sp - Vector2(8.0, 5.0), Vector2(16.0, 10.0)).intersects(player.get_hurtbox()):
+			sh["hit"] = true
+			if player.is_invulnerable():
+				hud.add_popup(_world_to_hud(player.position + Vector2(0.0, -44.0)), "EVADE!", Color(0.45, 0.94, 1.0), 0.9)
+			else:
+				player.take_damage(float(sh["dmg"]), Vector2(float(sh["dir"]) * 120.0, -60.0), "torso", false)
+				add_shake(0.32)
+
 func _push_hud_state() -> void:
+	var ar: Dictionary = get_aura_rank()
+	hud.set_aura_meta(GameState.aura, String(ar["lbl"]), ar["col"] as Color)
 	hud.update_stats(
 		player.hp, player.max_hp,
 		player.stamina, player.max_stamina,
@@ -655,60 +851,57 @@ func _push_hud_state() -> void:
 	)
 
 func _draw() -> void:
-	# --- REAL CC0 GOTHICVANIA CHURCH CATHEDRAL STAGE (860px WIDE) ---
-	draw_rect(Rect2(-120.0, -80.0, ARENA_W + 240.0, ARENA_H + 160.0), Color(0.09, 0.075, 0.12))
-
-	# Repeating cathedral nave wall bays (scale 1.25x for towering gothic scale!)
-	var wall_tint: Color = Color(0.86, 0.80, 0.90, 1.0)
-	var bay_sequence: Array[Texture2D] = [
-		TEX_TORCH_WALL,
-		TEX_WINDOW,
-		TEX_GARGOYLE,
-		TEX_ALTAR,
-		TEX_GARGOYLE,
-		TEX_WINDOW,
-		TEX_TORCH_WALL,
-	]
-	var wx_cursor: float = -24.0
-	for tex: Texture2D in bay_sequence:
-		var tw: float = float(tex.get_width()) * 1.15
-		var th: float = float(tex.get_height()) * 1.22
-		draw_texture_rect(tex, Rect2(wx_cursor, FLOOR_Y - th, tw, th), false, wall_tint)
-		wx_cursor += tw
-
-	# Arched side doors flanking the wide arena ends
-	draw_texture_rect(TEX_ARCH_DOOR, Rect2(26.0, FLOOR_Y - 120.0, 60.0, 120.0), false, Color(0.75, 0.70, 0.82))
-	draw_texture_rect(TEX_ARCH_DOOR, Rect2(ARENA_W - 86.0, FLOOR_Y - 120.0, 60.0, 120.0), false, Color(0.75, 0.70, 0.82))
-
-	# Subtle stone balustrade railing along background floor edge
-	for rx: int in range(80, int(ARENA_W) - 100, 160):
-		draw_texture_rect(TEX_BALUSTRADE, Rect2(float(rx), FLOOR_Y - 46.0, 76.0, 48.0), false, Color(0.68, 0.62, 0.76, 0.78))
-
-	# Towering skull-carved Gothicvania lantern columns (spaced cleanly across 860px!)
-	for cx: float in [150.0, 430.0, 710.0]:
-		var cw: float = float(TEX_COLUMN.get_width()) * 0.96
-		var ch: float = float(TEX_COLUMN.get_height()) * 1.28
-		draw_texture_rect(TEX_COLUMN, Rect2(cx - cw * 0.5, FLOOR_Y - ch, cw, ch), false, Color(0.78, 0.72, 0.84))
-		# Subtle warm lantern flicker glow
-		var fl: float = 0.75 + 0.25 * sin(_bg_time * 10.0 + cx)
-		draw_circle(Vector2(cx - 26.0, FLOOR_Y - 110.0), 16.0 * fl, Color(1.0, 0.44, 0.14, 0.12))
-		draw_circle(Vector2(cx + 26.0, FLOOR_Y - 110.0), 16.0 * fl, Color(1.0, 0.44, 0.14, 0.12))
-
-	# Subtle dark atmospheric scrim behind fighting plane so SF2 silhouettes pop!
-	draw_rect(Rect2(-120.0, -80.0, ARENA_W + 240.0, FLOOR_Y + 80.0), Color(0.05, 0.03, 0.07, 0.28))
-
-	# Minimal distant ambient dust specks (only 8 total!)
-	for m: Dictionary in ash_motes:
-		draw_circle(m["pos"] as Vector2, float(m["size"]) * 0.5, Color(0.92, 0.80, 0.66, float(m["alpha"])))
-
-	# --- REAL CC0 GOTHICVANIA CRACKED STONE FLOOR SLABS ---
-	var floor_tiles: Array[Texture2D] = [TEX_FLOOR_A, TEX_FLOOR_B, TEX_FLOOR_C]
-	var ti: int = 0
-	for fx: int in range(-64, int(ARENA_W) + 96, 48):
-		var ft: Texture2D = floor_tiles[ti % 3]
-		draw_texture_rect(ft, Rect2(float(fx), FLOOR_Y - 2.0, 50.0, 48.0), false, Color(0.86, 0.82, 0.92))
-		ti += 1
-	draw_rect(Rect2(-120.0, FLOOR_Y + 44.0, ARENA_W + 240.0, 120.0), Color(0.07, 0.05, 0.09))
+	# --- PER-BOSS PIXELATED STAGE BACKDROP (860px WIDE) ---
+	draw_rect(Rect2(-120.0, -80.0, ARENA_W + 240.0, ARENA_H + 160.0), Color(0.07, 0.055, 0.10))
+	var b_def: Dictionary = BossRoster.get_boss(_gauntlet_boss_idx)
+	var stage_path: String = String(b_def.get("stage_path", ""))
+	if stage_path != "" and STAGE_BACKDROPS.has(stage_path):
+		var st_tex: Texture2D = STAGE_BACKDROPS[stage_path] as Texture2D
+		# Tile/stretch smoothly across 860px wide fighting chamber while preserving crisp dark stone floor
+		draw_texture_rect(st_tex, Rect2(-20.0, -10.0, ARENA_W + 40.0, ARENA_H + 20.0), false, Color(0.92, 0.90, 0.98))
+		draw_rect(Rect2(-120.0, -80.0, ARENA_W + 240.0, FLOOR_Y + 80.0), Color(0.04, 0.025, 0.07, 0.24))
+		draw_rect(Rect2(-120.0, FLOOR_Y + 34.0, ARENA_W + 240.0, 120.0), Color(0.06, 0.045, 0.08))
+		for m: Dictionary in ash_motes:
+			draw_circle(m["pos"] as Vector2, float(m["size"]) * 0.6, (b_def.get("sand_color", Color.WHITE) as Color) * Color(1, 1, 1, float(m["alpha"]) * 1.4))
+	else:
+		# Real CC0 Gothicvania Church layered stage for Boss #1 Varek
+		var wall_tint: Color = Color(0.86, 0.80, 0.90, 1.0)
+		var bay_sequence: Array[Texture2D] = [
+			TEX_TORCH_WALL,
+			TEX_WINDOW,
+			TEX_GARGOYLE,
+			TEX_ALTAR,
+			TEX_GARGOYLE,
+			TEX_WINDOW,
+			TEX_TORCH_WALL,
+		]
+		var wx_cursor: float = -24.0
+		for tex: Texture2D in bay_sequence:
+			var tw: float = float(tex.get_width()) * 1.15
+			var th: float = float(tex.get_height()) * 1.22
+			draw_texture_rect(tex, Rect2(wx_cursor, FLOOR_Y - th, tw, th), false, wall_tint)
+			wx_cursor += tw
+		draw_texture_rect(TEX_ARCH_DOOR, Rect2(26.0, FLOOR_Y - 120.0, 60.0, 120.0), false, Color(0.75, 0.70, 0.82))
+		draw_texture_rect(TEX_ARCH_DOOR, Rect2(ARENA_W - 86.0, FLOOR_Y - 120.0, 60.0, 120.0), false, Color(0.75, 0.70, 0.82))
+		for rx: int in range(80, int(ARENA_W) - 100, 160):
+			draw_texture_rect(TEX_BALUSTRADE, Rect2(float(rx), FLOOR_Y - 46.0, 76.0, 48.0), false, Color(0.68, 0.62, 0.76, 0.78))
+		for cx: float in [150.0, 430.0, 710.0]:
+			var cw: float = float(TEX_COLUMN.get_width()) * 0.96
+			var ch: float = float(TEX_COLUMN.get_height()) * 1.28
+			draw_texture_rect(TEX_COLUMN, Rect2(cx - cw * 0.5, FLOOR_Y - ch, cw, ch), false, Color(0.78, 0.72, 0.84))
+			var fl: float = 0.75 + 0.25 * sin(_bg_time * 10.0 + cx)
+			draw_circle(Vector2(cx - 26.0, FLOOR_Y - 110.0), 16.0 * fl, Color(1.0, 0.44, 0.14, 0.12))
+			draw_circle(Vector2(cx + 26.0, FLOOR_Y - 110.0), 16.0 * fl, Color(1.0, 0.44, 0.14, 0.12))
+		draw_rect(Rect2(-120.0, -80.0, ARENA_W + 240.0, FLOOR_Y + 80.0), Color(0.05, 0.03, 0.07, 0.28))
+		for m: Dictionary in ash_motes:
+			draw_circle(m["pos"] as Vector2, float(m["size"]) * 0.5, Color(0.92, 0.80, 0.66, float(m["alpha"])))
+		var floor_tiles: Array[Texture2D] = [TEX_FLOOR_A, TEX_FLOOR_B, TEX_FLOOR_C]
+		var ti: int = 0
+		for fx: int in range(-64, int(ARENA_W) + 96, 48):
+			var ft: Texture2D = floor_tiles[ti % 3]
+			draw_texture_rect(ft, Rect2(float(fx), FLOOR_Y - 2.0, 50.0, 48.0), false, Color(0.86, 0.82, 0.92))
+			ti += 1
+		draw_rect(Rect2(-120.0, FLOOR_Y + 44.0, ARENA_W + 240.0, 120.0), Color(0.07, 0.05, 0.09))
 
 	# Side fortress edge shadow borders
 	draw_rect(Rect2(-120.0, -80.0, 152.0, ARENA_H + 160.0), Color(0.04, 0.03, 0.05, 0.92))
@@ -728,6 +921,39 @@ func _draw() -> void:
 			Vector2(wx + 6.0, FLOOR_Y),
 			Vector2(wx, FLOOR_Y - 14.0 * pulse),
 		]), Color(1.0, 0.92, 0.46, 0.95))
+
+	# Volt chain-lightning arcs
+	for va: Dictionary in volt_arcs:
+		var a_pt: Vector2 = va["a"] as Vector2
+		var b_pt: Vector2 = va["b"] as Vector2
+		var vf: float = clampf(float(va["life"]) / float(va["max_life"]), 0.0, 1.0)
+		var mid1: Vector2 = a_pt.lerp(b_pt, 0.35) + Vector2(randf_range(-10.0, 10.0), randf_range(-10.0, 10.0))
+		var mid2: Vector2 = a_pt.lerp(b_pt, 0.70) + Vector2(randf_range(-10.0, 10.0), randf_range(-10.0, 10.0))
+		draw_polyline(PackedVector2Array([a_pt, mid1, mid2, b_pt]), Color(0.72, 0.46, 1.0, vf), 3.2 * vf)
+		draw_polyline(PackedVector2Array([a_pt, mid1, mid2, b_pt]), Color(0.95, 0.92, 1.0, vf), 1.4 * vf)
+
+	# Boss crystal/eclipse shard projectiles
+	for sh: Dictionary in boss_shards:
+		var sp: Vector2 = sh["pos"] as Vector2
+		var sd: float = float(sh["dir"])
+		var sc: Color = sh["color"] as Color
+		draw_colored_polygon(PackedVector2Array([
+			sp + Vector2(sd * 14.0, 0.0),
+			sp + Vector2(-sd * 8.0, -5.0),
+			sp + Vector2(-sd * 8.0, 5.0),
+		]), sc)
+		draw_circle(sp, 3.0, Color.WHITE)
+
+	# Hit-spark cross flares on impact
+	for hs: Dictionary in hit_sparks:
+		var hp: Vector2 = hs["pos"] as Vector2
+		var hf: float = clampf(float(hs["life"]) / float(hs["max_life"]), 0.0, 1.0)
+		var sz: float = float(hs["size"]) * hf
+		var hc: Color = hs["color"] as Color
+		hc.a = hf
+		draw_line(hp + Vector2(-sz, 0.0), hp + Vector2(sz, 0.0), hc, 2.2 * hf)
+		draw_line(hp + Vector2(0.0, -sz), hp + Vector2(0.0, sz), hc, 2.2 * hf)
+		draw_circle(hp, sz * 0.25, Color(1.0, 1.0, 1.0, hf))
 
 	if flash_alpha > 0.01:
 		var fc: Color = flash_color
@@ -780,19 +1006,49 @@ func _step_demo_capture() -> void:
 		get_tree().quit()
 
 func _setup_bot_act1() -> void:
-	# Act 1: Early Attempt #2 player (32 Sand banked from Attempt #1, Iron Gauntlets only)
+	# Beta 1.0 Showcase Build: Evolved SF2 Ronin Hero (Tier 2 Kasa Hat!), Twin Blood-Scythes [VOLT] + Greatsword [PYRE]
 	GameState.reset_save()
-	GameState.attempts = 1
-	GameState.sand = 32.0
-	GameState.total_sand_earned = 32.0
+	GameState.attempts = 6
 	GameState.selected_cycle = 1
+	GameState.highest_cycle_unlocked = 1
+	GameState.stat_levels["attack_power"] = 5
+	GameState.stat_levels["attack_speed"] = 3
+	GameState.stat_levels["combo_depth"] = 2
+	GameState.stat_levels["poise_break"] = 4
+	GameState.stat_levels["max_hp"] = 5
+	GameState.stat_levels["stamina"] = 4
+	GameState.stat_levels["sand_yield"] = 4
+	GameState.stat_levels["fighter_rank"] = 2
+	GameState.stat_levels["crit_edge"] = 3
+	GameState.stat_levels["blood_siphon"] = 2
+	GameState.stat_levels["aura_gain"] = 3
+	GameState.unlocked_moves["cancel_chains"] = true
+	GameState.unlocked_moves["dash_strike"] = true
+	GameState.unlocked_moves["parry_mastery"] = true
+	GameState.unlocked_weapons["gauntlets"] = true
+	GameState.unlocked_weapons["greatsword"] = true
+	GameState.unlocked_weapons["scythes"] = true
+	GameState.unlocked_weapons["spear"] = true
+	GameState.unlocked_weapons["warhammer"] = true
+	GameState.unlocked_weapons["chakram"] = true
+	GameState.equipped_weapons = ["scythes", "greatsword"]
+	GameState.unlocked_enchants["volt"] = true
+	GameState.unlocked_enchants["pyre"] = true
+	GameState.unlocked_enchants["cryo"] = true
+	GameState.unlocked_enchants["venom"] = true
+	GameState.weapon_enchants["scythes"] = "volt"
+	GameState.weapon_enchants["greatsword"] = "pyre"
+	_bot_act = 2
+	_bot_sera_timer = 0
 	_bot_act1_hits = 0
 	_bot_retreat_frames = 0
-	_bot_burst_left = 2
-	_bot_mistakes_left = 0
+	_bot_burst_left = 3
+	_bot_mistakes_left = 1
 	_bot_attack_cd = 0
 	_bot_crucible_frames = 0
 	_bot_last_telegraph_key = -1
+	_bot_swap_done_p2 = false
+	_bot_swings = 0
 
 func _setup_bot_act2() -> void:
 	# Act 2: Legal Boss-1-capped climber build (Run ~9, NO Tier-2 locked moves!)
@@ -826,50 +1082,41 @@ func _setup_bot_act2() -> void:
 
 func _step_boss_kill_bot() -> void:
 	_bot_frame += 1
-	if _bot_frame > 3400:
-		print("BOT_TIMEOUT act=%d boss_hp=%.1f player_hp=%.1f parries=%d" % [_bot_act, varek.hp, player.hp, run_parries])
+	if _bot_frame > 3000:
+		print("BOT_TIMEOUT boss=%d boss_hp=%.1f player_hp=%.1f parries=%d" % [_gauntlet_boss_idx, varek.hp, player.hp, run_parries])
 		GameState.reset_save()
 		get_tree().quit()
 		return
 
-	# Handle Crucible phases between Act 1 -> Act 2 and after Act 2 Victory
+	# Once we reach Boss #2 (Sera on the Moonlit Spire!), fight ~7.5s then showcase all Beta Crucible tabs!
+	if _gauntlet_boss_idx >= 1 and game_phase == Phase.FIGHT:
+		_bot_sera_timer += 1
+		if _bot_sera_timer == 260:
+			game_phase = Phase.CRUCIBLE
+			touch.set_controls_visible(false)
+			crucible.open_overlay(true, {
+				"harvested": run_sand_harvested,
+				"parries": run_parries,
+				"best_combo": run_best_combo,
+				"boss_hp_pct": varek.get_hp_pct(),
+			})
+			crucible.show_tab("tree")
+			_bot_crucible_frames = 0
+			return
+
+	# Showcase 5-Branch Skill Tree -> 6-Weapon Armory -> 5-Boss Chronicle!
 	if game_phase == Phase.CRUCIBLE:
 		_bot_crucible_frames += 1
 		touch.dir_vec = Vector2.ZERO
-		if _bot_act == 1:
-			if _bot_crucible_frames == 20:
-				crucible.demo_select_node("attack_power")
-			elif _bot_crucible_frames == 52:
-				crucible.demo_buy_selected()
-			elif _bot_crucible_frames == 82:
-				crucible.demo_select_node("shatter_finisher")
-			elif _bot_crucible_frames >= 124:
-				print("BOT_ACT1_DONE harvested=%.0f sand_now=%.0f" % [run_sand_harvested, GameState.sand])
-				_bot_act = 2
-				_setup_bot_act2()
-				start_new_run()
-			return
-		else:
-			if not run_is_victory:
-				print("BOT_ACT2_FAILED boss_hp=%.1f player_hp=%.1f parries=%d" % [varek.hp, player.hp, run_parries])
-				GameState.reset_save()
-				get_tree().quit()
-				return
-			if _bot_crucible_frames == 35:
-				crucible.demo_select_node("shatter_finisher")
-			elif _bot_crucible_frames == 75:
-				if GameState.sand >= GameState.get_move_cost("shatter_finisher"):
-					crucible.demo_buy_selected()
-				else:
-					crucible.demo_select_node("attack_power")
-					crucible.demo_buy_selected()
-			elif _bot_crucible_frames == 135:
-				crucible.show_tab("armory")
-			elif _bot_crucible_frames >= 185:
-				print("BOT_ACT2_VICTORY harvested=%.0f parries=%d best_combo=%d frame=%d" % [run_sand_harvested, run_parries, run_best_combo, _bot_frame])
-				GameState.reset_save()
-				get_tree().quit()
-			return
+		if _bot_crucible_frames == 65:
+			crucible.show_tab("armory")
+		elif _bot_crucible_frames == 130:
+			crucible.show_tab("chronicle")
+		elif _bot_crucible_frames >= 195:
+			print("BOT_BETA_DONE boss=%d harvested=%.0f aura=%.0f parries=%d best_combo=%d frame=%d" % [_gauntlet_boss_idx, run_sand_harvested, GameState.aura, run_parries, run_best_combo, _bot_frame])
+			GameState.reset_save()
+			get_tree().quit()
+		return
 
 	if game_phase != Phase.FIGHT:
 		touch.dir_vec = Vector2.ZERO
